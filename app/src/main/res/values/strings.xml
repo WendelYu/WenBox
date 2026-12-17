@@ -211,4 +211,17 @@
     <string name="json_minified">已压缩为单行</string>
     <string name="profiles_reset">重置本机常用房间</string>
     <string name="profiles_reset_message">常用房间配置无法解密。重置将删除本机保存的房间名称与密码，之后可重新保存。</string>
+    <string name="manual_join_button">输入地址</string>
+    <string name="manual_join_title">输入地址加入房间</string>
+    <string name="manual_join_subtitle">无法自动发现对端时，可直接输入房主的局域网或网线直连 IP。</string>
+    <string name="manual_join_host_label">房主地址</string>
+    <string name="manual_join_host_hint">例如 192.168.181.50 或 169.254.18.3:9527</string>
+    <string name="toast_manual_host_invalid">请输入有效的局域网 IP 地址（如 192.168.1.10 或 169.254.x.x:9527）</string>
+    <string name="diagnostics_button">直连网络诊断</string>
+    <string name="diagnostics_button_short">诊断</string>
+    <string name="diagnostics_title">直连网络诊断</string>
+    <string name="diagnostics_subtitle">查看网卡状态、VPN 影响，并探测对端 9527 端口连通性。</string>
+    <string name="diagnostics_probe_hint">输入对端 IP 探测 9527（如 169.254.x.x）</string>
+    <string name="diagnostics_probe_action">探测</string>
+    <string name="diagnostics_copy">复制报告</string>
 </resources>

@@ -44,6 +44,8 @@ import com.landrop.databinding.DialogCustomAlertBinding
 import com.landrop.databinding.DialogCustomConfirmBinding
 import com.landrop.databinding.DialogEditNicknameBinding
 import com.landrop.databinding.DialogJoinPinBinding
+import com.landrop.databinding.DialogManualJoinBinding
+import com.landrop.databinding.DialogNetworkDiagnosticsBinding
 import com.landrop.databinding.FragmentTransferBinding
 import com.landrop.databinding.ItemChatMessageBinding
 import com.landrop.databinding.ItemDiscoveredRoomBinding
@@ -90,6 +92,8 @@ class TransferFragment : Fragment() {
     private lateinit var fileAdapter: FileAdapter
     private lateinit var chatAdapter: ChatAdapter
     private var selectedIpUrl: String? = null
+    private var userPinnedIpUrl = false
+    private var lastInterfaceSignature: String = ""
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     private var selectedRoomTab = 0
@@ -242,6 +246,39 @@ class TransferFragment : Fragment() {
                         Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
                     }
                 }
+                launch {
+                    NetworkUtils.networkChanges.collect {
+                        if (_binding == null) return@collect
+                        val service = getTransferService()
+                        if (currentRoomMode == RoomMode.HOST) {
+                            val port = service?.currentPort ?: 9527
+                            renderNetworkInterfaces(port)
+                            service?.refreshNotification()
+                        } else if (currentRoomMode == RoomMode.CLIENT) {
+                            renderDiscoveredRooms(UdpDiscoveryManager.getRooms())
+                        }
+                    }
+                }
+                // 兜底监听：部分 ROM 开启/关闭以太网共享时不派发隐式广播，前台每 3 秒轻量检查网卡变化
+                launch {
+                    while (true) {
+                        kotlinx.coroutines.delay(3000)
+                        val ctx = context ?: continue
+                        if (_binding == null) continue
+                        val current = NetworkUtils.getAllLocalIpAddresses(ctx)
+                        val sig = current.joinToString("|") { "${it.name}:${it.ip}:${it.type}" }
+                        if (sig != lastInterfaceSignature) {
+                            UdpDiscoveryManager.onNetworkChanged()
+                            if (currentRoomMode == RoomMode.HOST) {
+                                val service = getTransferService()
+                                renderNetworkInterfaces(service?.currentPort ?: 9527)
+                                service?.refreshNotification()
+                            } else if (currentRoomMode == RoomMode.CLIENT) {
+                                renderDiscoveredRooms(UdpDiscoveryManager.getRooms())
+                            }
+                        }
+                    }
+                }
             }
         }
         // 按当前进程状态恢复界面，View 重建后不会丢 JOINED (A5)
@@ -361,6 +398,9 @@ class TransferFragment : Fragment() {
         binding.btnConnectionDetails.setOnClickListener {
             connectionDetailsExpanded = !connectionDetailsExpanded
             binding.llHostDetails.visibility = if (connectionDetailsExpanded) View.VISIBLE else View.GONE
+            if (connectionDetailsExpanded && currentRoomMode == RoomMode.HOST) {
+                renderNetworkInterfaces(getTransferService()?.currentPort ?: 9527)
+            }
         }
 
         // 初始化待发文件 RecyclerView
@@ -390,6 +430,20 @@ class TransferFragment : Fragment() {
             showHotspotGuideDialog()
         }
 
+        // 手动输入地址加入与直连网络诊断
+        binding.btnManualJoin.setOnClickListener {
+            showManualJoinDialog()
+        }
+        binding.btnManualJoinHost.setOnClickListener {
+            showManualJoinDialog()
+        }
+        binding.btnNetworkDiagnosticsClient.setOnClickListener {
+            showNetworkDiagnosticsDialog()
+        }
+        binding.btnNetworkDiagnosticsHost.setOnClickListener {
+            showNetworkDiagnosticsDialog()
+        }
+
         // 房间操作按钮绑定
         binding.btnCreateRoom.setOnClickListener {
             showCreateRoomDialog()
@@ -414,9 +468,18 @@ class TransferFragment : Fragment() {
         updateNicknameButtonDisplay()
 
         binding.btnRefreshRooms.setOnClickListener {
-            UdpDiscoveryManager.sendSearchProbe()
-            renderDiscoveredRooms(UdpDiscoveryManager.getRooms())
-            Toast.makeText(ctx, getString(R.string.toast_searching), Toast.LENGTH_SHORT).show()
+            if (currentRoomMode == RoomMode.HOST) {
+                val service = getTransferService()
+                renderNetworkInterfaces(service?.currentPort ?: 9527)
+                service?.refreshNotification()
+                UdpDiscoveryManager.onNetworkChanged()
+                Toast.makeText(ctx, "已刷新本机网络地址并广播房间", Toast.LENGTH_SHORT).show()
+            } else {
+                UdpDiscoveryManager.onNetworkChanged()
+                UdpDiscoveryManager.sendSearchProbe()
+                renderDiscoveredRooms(UdpDiscoveryManager.getRooms())
+                Toast.makeText(ctx, getString(R.string.toast_searching), Toast.LENGTH_SHORT).show()
+            }
         }
 
         binding.tvChatRoomUrl.setOnClickListener {
@@ -431,8 +494,10 @@ class TransferFragment : Fragment() {
             showOnlineMembersDialog()
         }
 
-        // 启动后台 UDP 房间发现监听
-        UdpDiscoveryManager.startReceiver(requireContext().applicationContext)
+        // 启动网络状态监听与后台 UDP 房间发现监听
+        val appCtx = requireContext().applicationContext
+        NetworkUtils.startMonitoring(appCtx)
+        UdpDiscoveryManager.startReceiver(appCtx)
         UdpDiscoveryManager.onRoomsChangedListener = { rooms ->
             activity?.runOnUiThread {
                 if (_binding != null && currentRoomMode == RoomMode.CLIENT) {
@@ -775,6 +840,124 @@ class TransferFragment : Fragment() {
             val pin = if (room.needPassword) dialogBinding.etJoinPin.text.toString().trim() else ""
             // 整个入房流程在 ViewModel 中完成：即使 View 被销毁也不会产生孤儿状态 (A6)
             transferViewModel.joinRemoteRoom(room, pin, nick)
+            dialog.dismiss()
+        }
+
+        dialog.show()
+    }
+
+    private fun showManualJoinDialog() {
+        val ctx = context ?: return
+        val dialogBinding = DialogManualJoinBinding.inflate(LayoutInflater.from(ctx))
+        dialogBinding.etManualJoinNickname.setText(transferViewModel.nickname())
+        val recentPeerIp = UdpDiscoveryManager.getRooms().firstOrNull()?.let { "${it.ip}:${it.port}" }
+            ?: UdpDiscoveryManager.getDevices().firstOrNull()?.let { "${it.ip}:${it.port}" }
+        if (!recentPeerIp.isNullOrBlank()) {
+            dialogBinding.etManualJoinHost.setText(recentPeerIp)
+            dialogBinding.etManualJoinHost.setSelection(recentPeerIp.length)
+        }
+
+        val dialog = trackDialog(createStyledDialog(ctx, dialogBinding.root))
+
+        dialogBinding.btnCancelManualJoin.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        dialogBinding.btnConfirmManualJoin.setOnClickListener {
+            val rawHost = dialogBinding.etManualJoinHost.text.toString().trim()
+            val endpoint = NetworkUtils.parseManualHostEndpoint(rawHost)
+            if (endpoint == null) {
+                Toast.makeText(ctx, getString(R.string.toast_manual_host_invalid), Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val (ip, port) = endpoint
+            val nick = dialogBinding.etManualJoinNickname.text.toString().trim().ifBlank { "${Build.BRAND}手机" }
+            val pin = dialogBinding.etManualJoinPin.text.toString().trim()
+            transferViewModel.setNickname(nick)
+            updateNicknameButtonDisplay()
+            val manualRoom = DiscoveredRoom(
+                roomId = "",
+                roomName = "$ip:$port",
+                hostDevice = ip,
+                ip = ip,
+                port = port,
+                needPassword = pin.isNotEmpty(),
+                ips = listOf(ip)
+            )
+            transferViewModel.joinRemoteRoom(manualRoom, pin, nick)
+            dialog.dismiss()
+        }
+
+        dialog.show()
+    }
+
+    private fun showNetworkDiagnosticsDialog() {
+        val ctx = context ?: return
+        val dialogBinding = DialogNetworkDiagnosticsBinding.inflate(LayoutInflater.from(ctx))
+        val dialog = trackDialog(createStyledDialog(ctx, dialogBinding.root))
+
+        fun refreshReport() {
+            val svc = getTransferService()
+            val report = NetworkUtils.collectDiagnosticsReport(
+                context = ctx,
+                serviceRunning = svc?.isRunning == true,
+                serverPort = svc?.currentPort ?: 9527,
+                hostRoomIp = RoomManager.currentRoom?.hostIp,
+                discoveredCount = UdpDiscoveryManager.getRooms().size
+            )
+            dialogBinding.tvDiagReport.text = report
+        }
+
+        val suggestedPeer = UdpDiscoveryManager.getRooms().firstOrNull()?.let { "${it.ip}:${it.port}" }
+            ?: UdpDiscoveryManager.getDevices().firstOrNull()?.let { "${it.ip}:${it.port}" }
+        if (!suggestedPeer.isNullOrBlank()) {
+            dialogBinding.etDiagProbeHost.setText(suggestedPeer)
+        }
+
+        refreshReport()
+
+        dialogBinding.btnDiagRefresh.setOnClickListener {
+            NetworkUtils.notifyNetworkChanged()
+            refreshReport()
+        }
+
+        dialogBinding.btnDiagCopy.setOnClickListener {
+            val text = buildString {
+                append(dialogBinding.tvDiagReport.text)
+                if (dialogBinding.tvDiagProbeResult.visibility == View.VISIBLE) {
+                    append("\n\n-- 端口探测结果 --\n")
+                    append(dialogBinding.tvDiagProbeResult.text)
+                }
+            }
+            copyToClipboard(text)
+        }
+
+        dialogBinding.btnDiagProbe.setOnClickListener {
+            val raw = dialogBinding.etDiagProbeHost.text.toString().trim()
+            val endpoint = NetworkUtils.parseManualHostEndpoint(raw)
+            if (endpoint == null) {
+                Toast.makeText(ctx, getString(R.string.toast_manual_host_invalid), Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val (ip, port) = endpoint
+            dialogBinding.btnDiagProbe.isEnabled = false
+            dialogBinding.tvDiagProbeResult.visibility = View.VISIBLE
+            dialogBinding.tvDiagProbeResult.setTextColor(ContextCompat.getColor(ctx, R.color.text_2))
+            dialogBinding.tvDiagProbeResult.text = "正在探测 $ip:$port ..."
+
+            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                val result = NetworkUtils.probeTcpEndpoint(ip, port, ctx.applicationContext)
+                withContext(Dispatchers.Main) {
+                    if (!dialog.isShowing) return@withContext
+                    dialogBinding.btnDiagProbe.isEnabled = true
+                    val color = if (result.reachable) R.color.success_fg else R.color.danger_fg
+                    dialogBinding.tvDiagProbeResult.setTextColor(ContextCompat.getColor(ctx, color))
+                    dialogBinding.tvDiagProbeResult.text = result.detail
+                }
+            }
+        }
+
+        dialogBinding.btnDiagClose.setOnClickListener {
             dialog.dismiss()
         }
 
@@ -1298,7 +1481,10 @@ class TransferFragment : Fragment() {
         val service = getTransferService()
         if (service?.isRunning == true && transferViewModel.state.value.mode == RoomMode.HOST) {
             renderNetworkInterfaces(service.currentPort)
+            service.refreshNotification()
+            UdpDiscoveryManager.onNetworkChanged()
         } else if (transferViewModel.state.value.mode == RoomMode.CLIENT) {
+            UdpDiscoveryManager.onNetworkChanged()
             UdpDiscoveryManager.sendSearchProbe()
             renderDiscoveredRooms(UdpDiscoveryManager.getRooms())
         }
@@ -1309,12 +1495,16 @@ class TransferFragment : Fragment() {
         val ctx = context ?: return
         if (_binding == null) return
         val interfaces = NetworkUtils.getAllLocalIpAddresses(ctx)
+        lastInterfaceSignature = interfaces.joinToString("|") { "${it.name}:${it.ip}:${it.type}" }
         binding.llIpContainer.removeAllViews()
 
         if (interfaces.isEmpty()) {
             binding.llIpSection.visibility = View.GONE
             binding.ivQrCode.visibility = View.GONE
             binding.tvQrHint.visibility = View.GONE
+            selectedIpUrl = null
+            userPinnedIpUrl = false
+            binding.tvChatRoomUrl.text = "未检测到可用局域网 IP"
             return
         }
 
@@ -1329,7 +1519,7 @@ class TransferFragment : Fragment() {
             itemBinding.tvIpUrl.text = url
 
             val badgeColor = when {
-                info.isEthernet -> R.color.success_fg
+                info.isDirectWired -> R.color.success_fg
                 info.isHotspot -> R.color.warning_fg
                 else -> R.color.text_secondary
             }
@@ -1340,6 +1530,7 @@ class TransferFragment : Fragment() {
             }
 
             itemBinding.cardIpItem.setOnClickListener {
+                userPinnedIpUrl = true
                 selectIpForQr(url, info.displayName, itemBinding, itemBindings)
             }
 
@@ -1347,7 +1538,12 @@ class TransferFragment : Fragment() {
             itemBindings.add(Pair(itemBinding, url))
         }
 
-        val defaultPair = if (selectedIpUrl != null && itemBindings.any { it.second == selectedIpUrl }) {
+        // 若用户未手动锁定其他网卡，始终自动选中最高优先级网卡（有线 / USB 直连优先于 Wi-Fi）
+        val keepPinned = userPinnedIpUrl && selectedIpUrl != null && itemBindings.any { it.second == selectedIpUrl }
+        if (!keepPinned) {
+            userPinnedIpUrl = false
+        }
+        val defaultPair = if (keepPinned) {
             itemBindings.first { it.second == selectedIpUrl }
         } else {
             itemBindings.first()

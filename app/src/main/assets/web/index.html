@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="dark light">
-    <meta name="wenbox-version" content="1.4.21">
+    <meta name="wenbox-version" content="1.4.22">
     <title>WenBox · 文件与消息直传</title>
     <script src="theme.js"></script>
     <link rel="icon" type="image/png" href="logo.png">
@@ -92,12 +92,19 @@
                 <button id="btnBrowseRooms" class="btn btn--secondary btn--sm" type="button">附近房间</button>
                 <button id="btnOpenCreateRoomModal" class="btn btn--primary btn--sm only-client" type="button"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-plus"></use></svg>创建房间</button>
                 <button id="btnOpenManualJoinModal" class="btn btn--secondary btn--sm only-client" type="button">输入地址</button>
+                <button id="btnFixFirewallQuick" class="btn btn--secondary btn--sm" type="button" hidden>放行直连防火墙</button>
                 <details id="connectionDetails" class="connection-details only-in-room">
                     <summary>连接详情<svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
                     <div class="connection-popover">
                         <span class="detail-label">房间访问地址</span><span id="chatRoomIpBadge" class="mono"></span>
                         <div id="multiIpSelectorContainer" class="only-host" hidden><label for="hostAddressSelect">本机网络接口</label><select id="hostAddressSelect" class="input"></select></div>
                         <div class="connection-detail-actions"><button id="btnCopyChatRoomUrl" class="btn btn--secondary btn--sm" type="button"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-copy"></use></svg>复制地址</button><button id="btnShowHostQrCode" class="btn btn--secondary btn--sm only-host" type="button"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-qr-code"></use></svg>二维码</button></div>
+                        <div id="directDiagnosticsPanel" class="direct-diagnostics" hidden>
+                            <span class="detail-label">网线直连诊断</span>
+                            <div id="directFirewallText" class="direct-diag-line"></div>
+                            <div id="directDhcpText" class="direct-diag-line"></div>
+                            <button id="btnFixWindowsFirewall" class="btn btn--secondary btn--sm" type="button" hidden>一键放行直连防火墙</button>
+                        </div>
                     </div>
                 </details>
                 <button id="btnCloseRoom" class="btn btn--ghost btn--sm only-host room-exit" type="button" title="解散当前房间"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-log-out"></use></svg>解散</button>
@@ -691,7 +698,7 @@
           <div class="about-brand-meta">
             <div class="about-title-row">
               <strong>WenBox</strong>
-              <span id="aboutVersionBadge" class="about-version-pill">v1.4.21</span>
+              <span id="aboutVersionBadge" class="about-version-pill">v1.4.22</span>
             </div>
             <div id="aboutUpdateStatus" class="about-status-line" data-state="latest">已是最新版本</div>
           </div>

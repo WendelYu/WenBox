@@ -1,3 +1,12 @@
+## WenBox v1.4.22 · 安卓拓展坞有线直连、源 IP 路由绑定与 Windows 直连自动分址
+
+- 全面重构 Android 局域网与有线直连网络栈：通过 `ConnectivityManager` 显式申请并监听无外网 `TRANSPORT_ETHERNET` 与系统共享状态变化，过滤 `v4-rmnet*`/`clat*`/`tun*` 等干扰网卡，有线与 USB 直连自动优先于 Wi-Fi 展示并实时刷新本机访问地址、二维码与前台通知栏。
+- 修复 Android 多网卡下 UDP 发现与 HTTP 加入失败问题：UDP 广播/组播/单播回包改为逐网卡与 `Network.bindSocket()` 独立发送、动态刷新组播成员并按 RFC 3927 `/16` 广播；出站 HTTP 与附件下载升级为支持 `Network.socketFactory` 与 `LocalAddressSocketFactory` 显式源 IP 绑定的 OkHttp 客户端（绕过系统代理并支持多网卡候选 IP 回退）。
+- Android 端新增「输入地址加入房间」与「直连网络诊断」弹窗（实时查看网卡/VPN 状态、探测对端 `9527` 端口并一键复制报告），服务端优先回显浏览器实际访问的本机网卡 IP。
+- Windows 端新增「隔离 APIPA 网卡专用迷你 DHCPv4 应答器」（严格限定无默认网关且仅含 `169.254.0.0/16` 的物理有线口，自动为直连安卓分配同 `/16` IPv4 且不抢占电脑原有网络），并在桌面端与安装包补齐公用网络防火墙自检及一键放行（TCP `9527` / UDP `9528` / UDP `67`）。
+
+---
+
 ## WenBox v1.4.21 · 修复桌面端扫描权限校验并升级双栏 API Studio 界面
 
 - 修复 macOS / Windows 桌面端调用本地接口目录或 JAR 扫描（及本机调试请求）时因 `tauri://localhost` 空路径与 `/index.html` 路径被误判拒绝而报错“仅允许本机桌面工具扫描本地接口目录或文件”的问题。

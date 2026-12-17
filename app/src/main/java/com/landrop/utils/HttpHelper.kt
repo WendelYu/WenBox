@@ -2,14 +2,21 @@ package com.landrop.utils
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
+import java.io.InputStream
 import java.net.URL
+import java.net.URLEncoder
 
 object HttpHelper {
+
+    private val JSON_MEDIA_TYPE = "application/json; charset=UTF-8".toMediaType()
+    private val OCTET_MEDIA_TYPE = "application/octet-stream".toMediaType()
+    private val KEY_EXCHANGE_PATHS = setOf("/api/room/join", "/api/room/create", "/api/room/status")
 
     suspend fun postJson(
         urlStr: String,
@@ -17,28 +24,24 @@ object HttpHelper {
         headers: Map<String, String> = emptyMap()
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
         val url = URL(urlStr)
-        val conn = url.openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 6000
-            conn.readTimeout = 6000
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            val exchange = if (url.path in listOf("/api/room/join", "/api/room/create", "/api/room/status")) com.landrop.security.KeyExchange() else null
-            exchange?.let { conn.setRequestProperty("X-WenBox-Key", it.publicKey) }
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+        val exchange = if (url.path in KEY_EXCHANGE_PATHS) com.landrop.security.KeyExchange() else null
+        val client = NetworkUtils.newHttpClient(
+            targetHost = url.host,
+            connectTimeoutMs = 6000L,
+            readTimeoutMs = 6000L,
+            writeTimeoutMs = 6000L
+        )
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(json.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .header("Content-Type", "application/json; charset=UTF-8")
+        exchange?.let { reqBuilder.header("X-WenBox-Key", it.publicKey) }
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
 
-            OutputStreamWriter(conn.outputStream, "UTF-8").use {
-                it.write(json.toString())
-                it.flush()
-            }
-
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val response = BufferedReader(InputStreamReader(stream, "UTF-8")).use { it.readText() }
-            Pair(code, if (exchange != null && code in 200..299) exchange.open(JSONObject(response)).toString() else response)
-        } finally {
-            conn.disconnect()
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val code = resp.code
+            val bodyText = resp.body?.string().orEmpty()
+            Pair(code, if (exchange != null && code in 200..299) exchange.open(JSONObject(bodyText)).toString() else bodyText)
         }
     }
 
@@ -47,113 +50,115 @@ object HttpHelper {
         headers: Map<String, String> = emptyMap()
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
         val url = URL(urlStr)
-        val conn = url.openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = "GET"
-            conn.connectTimeout = 6000
-            conn.readTimeout = 6000
-            val exchange = if (url.path in listOf("/api/room/join", "/api/room/create", "/api/room/status")) com.landrop.security.KeyExchange() else null
-            exchange?.let { conn.setRequestProperty("X-WenBox-Key", it.publicKey) }
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+        val exchange = if (url.path in KEY_EXCHANGE_PATHS) com.landrop.security.KeyExchange() else null
+        val client = NetworkUtils.newHttpClient(
+            targetHost = url.host,
+            connectTimeoutMs = 6000L,
+            readTimeoutMs = 6000L,
+            writeTimeoutMs = 6000L
+        )
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .get()
+        exchange?.let { reqBuilder.header("X-WenBox-Key", it.publicKey) }
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
 
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val response = BufferedReader(InputStreamReader(stream, "UTF-8")).use { it.readText() }
-            Pair(code, if (exchange != null && code in 200..299) exchange.open(JSONObject(response)).toString() else response)
-        } finally {
-            conn.disconnect()
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val code = resp.code
+            val bodyText = resp.body?.string().orEmpty()
+            Pair(code, if (exchange != null && code in 200..299) exchange.open(JSONObject(bodyText)).toString() else bodyText)
         }
     }
 
     suspend fun uploadEncryptedFile(
         urlStr: String,
         fileName: String,
-        inputStream: java.io.InputStream,
+        inputStream: InputStream,
         plainSize: Long,
         contentKey: String,
         roomId: String,
         headers: Map<String, String> = emptyMap()
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
         val url = URL(urlStr)
-        val conn = url.openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 15000
-            conn.readTimeout = 120000
-            conn.doOutput = true
-            conn.doInput = true
-            conn.useCaches = false
-            conn.setRequestProperty("Content-Type", "application/octet-stream")
-            conn.setRequestProperty("X-File-Name", java.net.URLEncoder.encode(fileName, "UTF-8"))
-            conn.setRequestProperty("X-WenBox-Encryption", "v1")
-            val exchange = if (url.path in listOf("/api/room/join", "/api/room/create", "/api/room/status")) com.landrop.security.KeyExchange() else null
-            exchange?.let { conn.setRequestProperty("X-WenBox-Key", it.publicKey) }
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-            conn.setFixedLengthStreamingMode(com.landrop.security.ContentCrypto.encryptedLength(plainSize))
-            conn.outputStream.use { out ->
-                com.landrop.security.ContentCrypto.encryptTo(inputStream, out, contentKey, roomId)
-                out.flush()
+        val exchange = if (url.path in KEY_EXCHANGE_PATHS) com.landrop.security.KeyExchange() else null
+        val client = NetworkUtils.newHttpClient(
+            targetHost = url.host,
+            connectTimeoutMs = 15000L,
+            readTimeoutMs = 120000L,
+            writeTimeoutMs = 120000L
+        )
+        val encryptedLen = com.landrop.security.ContentCrypto.encryptedLength(plainSize)
+        val body = object : RequestBody() {
+            override fun contentType() = OCTET_MEDIA_TYPE
+            override fun contentLength() = encryptedLen
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) {
+                com.landrop.security.ContentCrypto.encryptTo(inputStream, sink.outputStream(), contentKey, roomId)
+                sink.flush()
             }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val response = BufferedReader(InputStreamReader(stream, "UTF-8")).use { it.readText() }
-            Pair(code, if (exchange != null && code in 200..299) exchange.open(JSONObject(response)).toString() else response)
-        } finally {
-            conn.disconnect()
+        }
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(body)
+            .header("X-File-Name", URLEncoder.encode(fileName, "UTF-8"))
+            .header("X-WenBox-Encryption", "v1")
+        exchange?.let { reqBuilder.header("X-WenBox-Key", it.publicKey) }
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val code = resp.code
+            val bodyText = resp.body?.string().orEmpty()
+            Pair(code, if (exchange != null && code in 200..299) exchange.open(JSONObject(bodyText)).toString() else bodyText)
         }
     }
 
     suspend fun uploadFile(
         urlStr: String,
         fileName: String,
-        inputStream: java.io.InputStream,
+        inputStream: InputStream,
         headers: Map<String, String> = emptyMap()
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
         val boundary = "===WenBoxBoundary${System.currentTimeMillis()}==="
         val lineEnd = "\r\n"
         val twoHyphens = "--"
         val url = URL(urlStr)
-        val conn = url.openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 15000
-            conn.readTimeout = 60000
-            conn.doOutput = true
-            conn.doInput = true
-            conn.useCaches = false
-            // 声明 UTF-8 编码，服务端 (NanoHTTPD) 据此以 UTF-8 解析 multipart 头部中的文件名
-            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary; charset=UTF-8")
-            conn.setRequestProperty("X-File-Name", java.net.URLEncoder.encode(fileName, "UTF-8"))
-            val exchange = if (url.path in listOf("/api/room/join", "/api/room/create", "/api/room/status")) com.landrop.security.KeyExchange() else null
-            exchange?.let { conn.setRequestProperty("X-WenBox-Key", it.publicKey) }
-            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-
-            conn.outputStream.use { out ->
-                val writer = java.io.DataOutputStream(out)
-                // 不能用 writeBytes: 它按 ISO-8859-1 截断字符, 中文文件名会被写成乱码字节
-                writer.write((twoHyphens + boundary + lineEnd).toByteArray(Charsets.UTF_8))
-                writer.write(("Content-Disposition: form-data; name=\"file\"; filename=\"$fileName\"$lineEnd").toByteArray(Charsets.UTF_8))
-                writer.write(("Content-Type: application/octet-stream$lineEnd$lineEnd").toByteArray(Charsets.UTF_8))
-                writer.flush()
-
+        val exchange = if (url.path in KEY_EXCHANGE_PATHS) com.landrop.security.KeyExchange() else null
+        val client = NetworkUtils.newHttpClient(
+            targetHost = url.host,
+            connectTimeoutMs = 15000L,
+            readTimeoutMs = 60000L,
+            writeTimeoutMs = 120000L
+        )
+        val multipartMediaType = "multipart/form-data; boundary=$boundary; charset=UTF-8".toMediaType()
+        val body = object : RequestBody() {
+            override fun contentType() = multipartMediaType
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) {
+                val out = sink.outputStream()
+                out.write((twoHyphens + boundary + lineEnd).toByteArray(Charsets.UTF_8))
+                out.write(("Content-Disposition: form-data; name=\"file\"; filename=\"$fileName\"$lineEnd").toByteArray(Charsets.UTF_8))
+                out.write(("Content-Type: application/octet-stream$lineEnd$lineEnd").toByteArray(Charsets.UTF_8))
                 val buffer = ByteArray(32768)
                 var bytesRead: Int
                 while (inputStream.read(buffer).also { bytesRead = it } != -1) {
                     out.write(buffer, 0, bytesRead)
                 }
-                out.flush()
-
-                writer.write(lineEnd.toByteArray(Charsets.UTF_8))
-                writer.write((twoHyphens + boundary + twoHyphens + lineEnd).toByteArray(Charsets.UTF_8))
-                writer.flush()
+                out.write(lineEnd.toByteArray(Charsets.UTF_8))
+                out.write((twoHyphens + boundary + twoHyphens + lineEnd).toByteArray(Charsets.UTF_8))
+                sink.flush()
             }
+        }
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(body)
+            .header("X-File-Name", URLEncoder.encode(fileName, "UTF-8"))
+        exchange?.let { reqBuilder.header("X-WenBox-Key", it.publicKey) }
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
 
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-            val response = BufferedReader(InputStreamReader(stream, "UTF-8")).use { it.readText() }
-            Pair(code, if (exchange != null && code in 200..299) exchange.open(JSONObject(response)).toString() else response)
-        } finally {
-            conn.disconnect()
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val code = resp.code
+            val bodyText = resp.body?.string().orEmpty()
+            Pair(code, if (exchange != null && code in 200..299) exchange.open(JSONObject(bodyText)).toString() else bodyText)
         }
     }
 }

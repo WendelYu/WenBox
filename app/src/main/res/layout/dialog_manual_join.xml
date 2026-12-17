@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_dialog_card"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/manual_join_title"
+        android:textColor="@color/text_1"
+        android:textSize="@dimen/fs_xl"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="@string/manual_join_subtitle"
+        android:textColor="@color/text_2"
+        android:textSize="@dimen/fs_sm" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:layout_weight="1"
+        android:overScrollMode="ifContentScrolls">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/manual_join_host_label"
+                android:textColor="@color/text_1"
+                android:textSize="@dimen/fs_sm"
+                android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/etManualJoinHost"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input_field"
+                android:hint="@string/manual_join_host_hint"
+                android:imeOptions="actionNext"
+                android:inputType="textUri"
+                android:paddingHorizontal="12dp"
+                android:singleLine="true"
+                android:textColor="@color/text_1"
+                android:textColorHint="@color/text_3"
+                android:textSize="@dimen/fs_md" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/label_zh_07454e8d"
+                android:textColor="@color/text_1"
+                android:textSize="@dimen/fs_sm"
+                android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/etManualJoinNickname"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input_field"
+                android:hint="@string/label_zh_5c512f9a"
+                android:imeOptions="actionNext"
+                android:paddingHorizontal="12dp"
+                android:singleLine="true"
+                android:textColor="@color/text_1"
+                android:textColorHint="@color/text_3"
+                android:textSize="@dimen/fs_md" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/label_pin"
+                android:textColor="@color/text_1"
+                android:textSize="@dimen/fs_sm"
+                android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/etManualJoinPin"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input_field"
+                android:hint="@string/label_1234"
+                android:imeOptions="actionDone"
+                android:inputType="textPassword"
+                android:paddingHorizontal="12dp"
+                android:singleLine="true"
+                android:textColor="@color/text_1"
+                android:textColorHint="@color/text_3"
+                android:textSize="@dimen/fs_md" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:lineSpacingExtra="1dp"
+                android:text="@string/join_dissolve_hint"
+                android:textColor="@color/text_2"
+                android:textSize="@dimen/fs_xs" />
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:gravity="end"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCancelManualJoin"
+            style="@style/Widget.WenBox.Button.Secondary"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:text="@string/dialog_cancel" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnConfirmManualJoin"
+            style="@style/Widget.WenBox.Button.Primary"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp"
+            android:text="@string/label_zh_9e72714f" />
+    </LinearLayout>
+</LinearLayout>

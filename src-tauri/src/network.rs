@@ -134,6 +134,22 @@ mod tests {
     }
 
     #[test]
+    fn matching_interface_routes_android_ethernet_tether_separately_from_wifi() {
+        let wifi = Ipv4Addr::new(192, 168, 1, 20);
+        let eth_tether = Ipv4Addr::new(192, 168, 181, 50);
+        let mask = Ipv4Addr::new(255, 255, 255, 0);
+        let interfaces = [(wifi, mask), (eth_tether, mask)];
+        assert_eq!(
+            matching_interface(Ipv4Addr::new(192, 168, 181, 129), &interfaces),
+            Some(eth_tether)
+        );
+        assert_eq!(
+            matching_interface(Ipv4Addr::new(192, 168, 1, 88), &interfaces),
+            Some(wifi)
+        );
+    }
+
+    #[test]
     fn source_bound_discovery_socket_can_exchange_unicast_packets() {
         let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener

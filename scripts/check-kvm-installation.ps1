@@ -63,5 +63,5 @@ try {
 if(Get-Service -Name WenBoxKvm -ErrorAction SilentlyContinue){throw 'Service remained after uninstall'}
 if(Test-Path -LiteralPath $runtime){throw 'Privileged runtime remained after uninstall'}
 if(Test-Path -LiteralPath $state){throw 'Privileged input state remained after uninstall'}
-if(Get-NetFirewallRule -DisplayName 'WenBox KVM Control','WenBox KVM Input' -ErrorAction SilentlyContinue){throw 'KVM firewall rules remained after uninstall'}
+if(Get-NetFirewallRule -DisplayName 'WenBox KVM Control','WenBox KVM Input','WenBox Transfer HTTP','WenBox Transfer Discovery','WenBox Direct DHCP' -ErrorAction SilentlyContinue){throw 'WenBox firewall rules remained after uninstall'}
 Write-Output 'PASS: unified uninstall removed service, protected input state, and dedicated firewall rules'

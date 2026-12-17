@@ -169,7 +169,9 @@ class LanServer(
                 // 1.41 房间状态
                 method == Method.GET && uri == "/api/room/status" -> {
                     val room = RoomManager.currentRoom
-                    val primaryIp = NetworkUtils.getAllLocalIpAddresses(context).firstOrNull()?.ip ?: "127.0.0.1"
+                    val primaryIp = extractRequestLocalIp(session)
+                        ?: NetworkUtils.getAllLocalIpAddresses(context).firstOrNull()?.ip
+                        ?: "127.0.0.1"
                     val token = session.headers["x-host-token"] ?: session.headers["x-room-token"]
                     val hostToken = RoomManager.currentHostToken
                     val isHost = room != null && room.isActive && !hostToken.isNullOrBlank() && token == hostToken
@@ -338,7 +340,9 @@ class LanServer(
                         if (pinRejected) recordPinFailure(clientIp) else clearPinFailures(clientIp)
 
                         val (ok, msg, token) = RoomManager.verifyAndJoin(pin, clientName, clientIp, clientPlatform, accessIp)
-                        val primaryIp = NetworkUtils.getAllLocalIpAddresses(context).firstOrNull()?.ip ?: "127.0.0.1"
+                        val primaryIp = extractRequestLocalIp(session)
+                            ?: NetworkUtils.getAllLocalIpAddresses(context).firstOrNull()?.ip
+                            ?: "127.0.0.1"
                         val roomObj = if (ok && room != null) {
                             JSONObject().apply {
                                 put("roomId", room.roomId)
@@ -484,13 +488,16 @@ class LanServer(
 
                 // 1.5 服务状态信息 (供局域网其他设备/网页感知本端信息)
                 method == Method.GET && uri == "/api/status" -> {
-                    val primaryIp = RoomManager.currentRoom?.hostIp?.ifBlank { null }
-                        ?: NetworkUtils.getAllLocalIpAddresses(context).firstOrNull()?.ip ?: "127.0.0.1"
-                    val allIps = NetworkUtils.getAllLocalIpAddresses(context).map {
+                    val localIfaces = NetworkUtils.getAllLocalIpAddresses(context)
+                    val primaryIp = extractRequestLocalIp(session)
+                        ?: RoomManager.currentRoom?.hostIp?.takeIf { ip -> localIfaces.any { it.ip == ip } }
+                        ?: localIfaces.firstOrNull()?.ip
+                        ?: "127.0.0.1"
+                    val allIps = localIfaces.map {
                         JSONObject().apply {
                             put("ip", it.ip)
                             put("name", it.name)
-                            put("is_preferred", it.isEthernet || it.isHotspot)
+                            put("is_preferred", it.isEthernet || it.isUsb || it.isHotspot)
                         }
                     }
                     val room = RoomManager.currentRoom
@@ -927,20 +934,39 @@ class LanServer(
         return constantTimeEquals(provided.trim(), hostToken)
     }
 
+    private fun extractHostBare(rawHost: String?): String {
+        val host = rawHost?.trim().orEmpty()
+        if (host.isEmpty()) return ""
+        val withoutBracket = if (host.startsWith("[")) host.substringAfter("[").substringBefore("]") else host
+        return if (withoutBracket.contains(":") && !withoutBracket.contains("::")) {
+            withoutBracket.substringBefore(":")
+        } else {
+            withoutBracket
+        }
+    }
+
+    /** 若客户端通过本机某张网卡 IP 访问（如有线共享 eth0），优先返回该 IP 以保证浏览器端地址一致 */
+    private fun extractRequestLocalIp(session: IHTTPSession): String? {
+        val bare = extractHostBare(session.headers["host"])
+        if (!NetworkUtils.isUsableIpv4(bare)) return null
+        val localIfaces = NetworkUtils.getAllLocalIpAddresses(context)
+        return bare.takeIf { ip -> localIfaces.any { it.ip == ip } }
+    }
+
     /**
      * 判断 Host / Origin 里的主机名是否属于本机或局域网地址。
      * 阻断任意外部网页通过 fetch('http://127.0.0.1:9527/...') 读取本机文件与消息 (S1)。
      */
     private fun isLanOrLoopbackHost(rawHost: String?): Boolean {
-        val host = rawHost?.trim().orEmpty()
-        if (host.isEmpty()) return false
-        val withoutBracket = if (host.startsWith("[")) host.substringAfter("[").substringBefore("]") else host
-        val bare = if (withoutBracket.contains(":") && !withoutBracket.contains("::")) {
-            withoutBracket.substringBefore(":")
-        } else {
-            withoutBracket
-        }
+        val bare = extractHostBare(rawHost)
+        if (bare.isEmpty()) return false
         if (bare.equals("localhost", ignoreCase = true) || bare.equals("tauri.localhost", ignoreCase = true)) {
+            return true
+        }
+        if (bare.startsWith("127.") || NetworkUtils.isPrivateIpv4(bare) || NetworkUtils.isLinkLocalIpv4(bare)) {
+            return true
+        }
+        if (NetworkUtils.isUsableIpv4(bare) && NetworkUtils.getAllLocalIpAddresses(context).any { it.ip == bare }) {
             return true
         }
         return try {

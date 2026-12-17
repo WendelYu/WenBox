@@ -13,6 +13,8 @@ mod native_transport;
 mod clipboard_files;
 mod session_store;
 mod updater;
+mod direct_dhcp;
+mod windows_firewall;
 #[cfg(windows)]
 mod windows_network;
 #[cfg(windows)]
@@ -1320,8 +1322,7 @@ fn broadcast_room_closed(room_id: String) {
 
         let per_iface = get_per_interface_broadcasts();
         for (iface_ip, subnet_bcast) in &per_iface {
-            if let Ok(socket) = UdpSocket::bind((*iface_ip, 0)) {
-                let _ = socket.set_broadcast(true);
+            if let Ok(socket) = network::discovery_sender(*iface_ip) {
                 let _ = socket.send_to(bytes, subnet_bcast.as_str());
                 let _ = socket.send_to(bytes, "255.255.255.255:9528");
                 let _ = socket.send_to(bytes, format!("{}:9528", MULTICAST_IPV4));
@@ -1359,29 +1360,55 @@ fn header_val(req: &tiny_http::Request, name: &str) -> Option<String> {
         .map(|h| h.value.as_str().trim().to_string())
 }
 
-/// 判断 Host / Origin 里的主机名是否属于本机或局域网地址。
-/// 用于阻断 DNS rebinding 与外部网页对 127.0.0.1 服务的读取 (S1)。
-fn is_lan_or_loopback_host(host: &str) -> bool {
+fn extract_bare_host(host: &str) -> &str {
     let host = host.trim();
     if host.is_empty() {
-        return false;
+        return "";
     }
-    // [::1]:9527 -> ::1 ；192.168.1.8:9527 -> 192.168.1.8
     let host = if let Some(rest) = host.strip_prefix('[') {
         rest.split(']').next().unwrap_or(rest)
     } else {
         host
     };
-    let bare = if host.contains(':') && !host.contains("::") {
+    if host.contains(':') && !host.contains("::") {
         host.split(':').next().unwrap_or(host)
     } else {
         host
-    };
+    }
+}
+
+/// 若远端设备/浏览器通过本机某张非回环网卡 IP 访问（如手机以太网共享口），返回该本机 IP，
+/// 确保 `/api/room/status`、`/api/probe` 与 `/api/room/join` 回显同一网卡地址。
+fn request_local_ip(req: &tiny_http::Request) -> Option<String> {
+    let host = header_val(req, "Host")?;
+    let bare = extract_bare_host(&host);
+    let ip = bare.parse::<std::net::Ipv4Addr>().ok()?;
+    if !network::usable_ipv4(ip) {
+        return None;
+    }
+    get_network_interfaces()
+        .into_iter()
+        .find(|(_, local_ip, _)| *local_ip == ip)
+        .map(|(_, local_ip, _)| local_ip.to_string())
+}
+
+/// 判断 Host / Origin 里的主机名是否属于本机或局域网地址。
+/// 用于阻断 DNS rebinding 与外部网页对 127.0.0.1 服务的读取 (S1)。
+fn is_lan_or_loopback_host(host: &str) -> bool {
+    let bare = extract_bare_host(host);
+    if bare.is_empty() {
+        return false;
+    }
     if bare.eq_ignore_ascii_case("localhost") || bare.eq_ignore_ascii_case("tauri.localhost") {
         return true;
     }
     match bare.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        Ok(std::net::IpAddr::V4(v4)) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || get_network_interfaces().iter().any(|(_, local_ip, _)| *local_ip == v4)
+        }
         Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback(),
         Err(_) => false,
     }
@@ -2906,7 +2933,9 @@ fn handle_http_request(mut req: tiny_http::Request, state: Arc<AppState>, port: 
                 prune_expired_members(&state);
                 let room = state.room.lock().unwrap().clone();
                 let members_count = state.members.lock().unwrap_or_else(|e| e.into_inner()).len();
-                let primary_ip = state.selected_ip.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(get_primary_ip);
+                let primary_ip = request_local_ip(&req)
+                    .or_else(|| state.selected_ip.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                    .unwrap_or_else(get_primary_ip);
                 let current_host_token = state.host_token.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let is_host = room.is_active && !current_host_token.is_empty() && req.headers().iter().any(|h| {
                     (h.field.equiv("X-Host-Token") || h.field.equiv("X-Room-Token"))
@@ -3266,7 +3295,9 @@ fn handle_http_request(mut req: tiny_http::Request, state: Arc<AppState>, port: 
                                     members_map.insert(token, member);
                                 }
 
-                                let host_ip_to_show = state.selected_ip.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(get_primary_ip);
+                                let host_ip_to_show = request_local_ip(&req)
+                                    .or_else(|| state.selected_ip.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                                    .unwrap_or_else(get_primary_ip);
                                 room_info = serde_json::json!({
                                     "roomId": room.room_id,
                                     "roomName": room.room_name,
@@ -3583,7 +3614,9 @@ fn handle_http_request(mut req: tiny_http::Request, state: Arc<AppState>, port: 
                     }
                 }
 
-                let primary_ip = state.selected_ip.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(get_primary_ip);
+                let primary_ip = request_local_ip(&req)
+                    .or_else(|| state.selected_ip.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                    .unwrap_or_else(get_primary_ip);
                 let dev_name = whoami_device_name();
                 let room = state.room.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let json = serde_json::json!({
@@ -4045,6 +4078,27 @@ fn get_ipv4_interfaces() -> Vec<(String, std::net::Ipv4Addr)> {
 
 
 #[tauri::command]
+async fn get_direct_network_diagnostics_cmd() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let firewall = windows_firewall::check_status();
+        let dhcp = direct_dhcp::status();
+        serde_json::json!({
+            "firewall": firewall,
+            "directDhcp": dhcp
+        })
+    })
+    .await
+    .map_err(|e| format!("网络诊断任务失败: {}", e))
+}
+
+#[tauri::command]
+async fn fix_windows_firewall_cmd() -> Result<windows_firewall::FirewallRuleStatus, String> {
+    tauri::async_runtime::spawn_blocking(windows_firewall::repair_firewall)
+        .await
+        .map_err(|e| format!("防火墙修复任务失败: {}", e))?
+}
+
+#[tauri::command]
 async fn send_room_probe_cmd() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(send_room_probe_cmd_blocking)
         .await
@@ -4349,29 +4403,39 @@ fn start_udp_discovery(state: Arc<AppState>, my_port: u16) {
                     }
                 }
 
-                // 额外向已发现的在线节点单播发包，彻底穿透路由器针对广播包的睡眠抑制与过滤
+                // 额外向已发现的在线节点按同子网网卡单播发包，彻底穿透路由器/多网卡针对广播包的过滤
                 let known_ips: Vec<String> = state_bcast.devices.lock().unwrap_or_else(|e| e.into_inner())
                     .values()
                     .map(|d| d.ip.clone())
                     .collect();
-                if let Ok(unicast_socket) = UdpSocket::bind("0.0.0.0:0") {
-                    for tip in known_ips {
-                        if !tip.starts_with("127.") {
-                            let msg = serde_json::json!({
-                                "action": "wenbox_room_broadcast",
-                                "roomId": room.room_id,
-                                "roomName": room.room_name,
-                                "hostDevice": host_dev,
-                                "platform": host_plat,
-                                "port": my_port,
-                                "hostPort": my_port,
-                                "hostIp": room.host_ip,
-                                "needPassword": room.need_password,
-                                "autoConnect": room.auto_connect,
-                                "canAutoConnect": can_auto_connect(&state_bcast),
-                                "memberCount": member_count
-                            }).to_string();
-                            let _ = unicast_socket.send_to(msg.as_bytes(), format!("{}:9528", tip));
+                let local_ifaces: Vec<(std::net::Ipv4Addr, std::net::Ipv4Addr)> = get_network_interfaces()
+                    .into_iter()
+                    .map(|(_, ip, mask)| (ip, mask))
+                    .collect();
+                let fallback_socket = UdpSocket::bind("0.0.0.0:0").ok();
+                for tip in known_ips {
+                    if !tip.starts_with("127.") {
+                        let matched = tip.parse::<std::net::Ipv4Addr>().ok()
+                            .and_then(|v4| network::matching_interface(v4, &local_ifaces));
+                        let host_ip_for_peer = matched.map(|ip| ip.to_string())
+                            .unwrap_or_else(|| room.host_ip.clone());
+                        let msg = serde_json::json!({
+                            "action": "wenbox_room_broadcast",
+                            "roomId": room.room_id,
+                            "roomName": room.room_name,
+                            "hostDevice": host_dev,
+                            "platform": host_plat,
+                            "port": my_port,
+                            "hostPort": my_port,
+                            "hostIp": host_ip_for_peer,
+                            "needPassword": room.need_password,
+                            "autoConnect": room.auto_connect,
+                            "canAutoConnect": can_auto_connect(&state_bcast),
+                            "memberCount": member_count
+                        }).to_string();
+                        let bound = matched.and_then(|ip| network::discovery_sender(ip).ok());
+                        if let Some(socket) = bound.as_ref().or(fallback_socket.as_ref()) {
+                            let _ = socket.send_to(msg.as_bytes(), format!("{}:9528", tip));
                         }
                     }
                 }
@@ -4500,6 +4564,37 @@ fn main() {
     // 启动 UDP 自动发现与设备节点探测 (9528)
     start_udp_discovery(state.clone(), 9527);
 
+    // 启动 Windows 端直连 APIPA 网卡专用迷你 DHCPv4 应答器（严格限定无网关 169.254 物理有线口）
+    {
+        let dhcp_state = state.clone();
+        direct_dhcp::start(Arc::new(move |server_ip, peer_ip| {
+            if let Ok(socket) = network::discovery_sender(server_ip) {
+                let probe = serde_json::json!({ "action": "wenbox_search_room" }).to_string();
+                let _ = socket.send_to(probe.as_bytes(), (peer_ip, DISCOVERY_PORT));
+                let active_room = dhcp_state.room.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if active_room.is_active {
+                    let member_count = dhcp_state.members.lock().unwrap_or_else(|e| e.into_inner()).len();
+                    let msg = serde_json::json!({
+                        "action": "wenbox_room_broadcast",
+                        "roomId": active_room.room_id,
+                        "roomName": active_room.room_name,
+                        "hostDevice": active_room.host_device,
+                        "platform": desktop_platform(),
+                        "port": 9527,
+                        "hostPort": 9527,
+                        "hostIp": server_ip.to_string(),
+                        "needPassword": active_room.need_password,
+                        "autoConnect": active_room.auto_connect,
+                        "canAutoConnect": can_auto_connect(&dhcp_state),
+                        "memberCount": member_count
+                    }).to_string();
+                    let _ = socket.send_to(msg.as_bytes(), (peer_ip, DISCOVERY_PORT));
+                }
+            }
+            let _ = send_room_probe_cmd_blocking();
+        }));
+    }
+
     // 软件打开即自动创建一个免密房间并对外广播:
     // 局域网内其他设备通过 IP 访问后无需任何操作即可直接加入互传
     let builder = tauri::Builder::default();
@@ -4582,6 +4677,8 @@ fn main() {
         fetch_node_messages,
         send_node_message,
         send_room_probe_cmd,
+        get_direct_network_diagnostics_cmd,
+        fix_windows_firewall_cmd,
         clear_chat_messages_cmd,
         updater::get_app_runtime_info_cmd,
         updater::open_data_dir_cmd,

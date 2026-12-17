@@ -353,6 +353,18 @@ summary:focus-visible,
     font-size: var(--fs-2xs);
 }
 .connection-popover .row { align-items: center; }
+.direct-diagnostics {
+    display: grid;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+}
+.direct-diag-line {
+    color: var(--text-2);
+    font-size: var(--fs-3xs);
+    line-height: 1.45;
+    word-break: break-word;
+}
 .detail-label, .connection-popover label {
     color: var(--text-3);
     font-size: var(--fs-3xs);

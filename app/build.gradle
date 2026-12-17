@@ -11,8 +11,8 @@ android {
         applicationId 'com.landrop'
         minSdk 26
         targetSdk 34
-        versionCode 27
-        versionName "1.4.21"
+        versionCode 28
+        versionName "1.4.22"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -46,6 +46,9 @@ dependencies {
 
     // 轻量高效 HTTP 服务端 (仅 ~60KB)
     implementation 'org.nanohttpd:nanohttpd:2.3.1'
+
+    // 支持自定义 SocketFactory（绑定有线网卡源 IP / ConnectivityManager.Network）与无代理直连
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 
     // 二维码生成 (Core ~500KB)
     implementation 'com.google.zxing:core:3.5.3'

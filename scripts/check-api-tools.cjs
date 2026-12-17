@@ -12,7 +12,7 @@ async function main() {
   if(url.pathname.startsWith('/debug/echo')) { const parts=[];for await(const part of req) parts.push(part);const value={path:url.pathname,method:req.method,query:[...url.searchParams],headers:req.headers,body:Buffer.concat(parts).toString()};requests.push(value);return json({received:value,message:'接口调试完成'},422); }
   if(url.pathname.startsWith('/api/')) {
    if(url.pathname==='/api/events'){res.writeHead(200,{'Content-Type':'text/event-stream'});return res.end('retry: 60000\n\n');}
-   return json(url.pathname==='/api/status'?{running:true,version:'1.4.21',ip:'127.0.0.1',all_ips:[],device:'Fixture',port:9527}:url.pathname==='/api/room/status'?{isActive:false}:{rooms:[],files:[],messages:[],members:[],count:0});
+   return json(url.pathname==='/api/status'?{running:true,version:'1.4.22',ip:'127.0.0.1',all_ips:[],device:'Fixture',port:9527}:url.pathname==='/api/room/status'?{isActive:false}:{rooms:[],files:[],messages:[],members:[],count:0});
   }
   const file=path.join(root,url.pathname==='/'?'index.html':url.pathname);
   if(!file.startsWith(root+path.sep)){res.writeHead(403);return res.end();}

@@ -120,6 +120,9 @@ if ($Action -eq 'Uninstall') {
     if ($null -ne $svc) { Native $sc @('delete',$serviceName) }
     & (Join-Path $env:WINDIR 'System32\netsh.exe') advfirewall firewall delete rule name='WenBox KVM Control' | Out-Null
     & (Join-Path $env:WINDIR 'System32\netsh.exe') advfirewall firewall delete rule name='WenBox KVM Input' | Out-Null
+    & (Join-Path $env:WINDIR 'System32\netsh.exe') advfirewall firewall delete rule name='WenBox Transfer HTTP' | Out-Null
+    & (Join-Path $env:WINDIR 'System32\netsh.exe') advfirewall firewall delete rule name='WenBox Transfer Discovery' | Out-Null
+    & (Join-Path $env:WINDIR 'System32\netsh.exe') advfirewall firewall delete rule name='WenBox Direct DHCP' | Out-Null
     if (Test-Path -LiteralPath $stateRoot) { Remove-Item -LiteralPath $stateRoot -Recurse -Force }
     if (Test-Path -LiteralPath $InstallRoot) {
         for ($attempt=0; $attempt -lt 20; $attempt++) {
@@ -169,7 +172,13 @@ Native $sc @('failure',$serviceName,'reset=','86400','actions=','restart/3000/re
 $netsh = Join-Path $env:WINDIR 'System32\netsh.exe'
 & $netsh advfirewall firewall delete rule name='WenBox KVM Control' | Out-Null
 & $netsh advfirewall firewall delete rule name='WenBox KVM Input' | Out-Null
+& $netsh advfirewall firewall delete rule name='WenBox Transfer HTTP' | Out-Null
+& $netsh advfirewall firewall delete rule name='WenBox Transfer Discovery' | Out-Null
+& $netsh advfirewall firewall delete rule name='WenBox Direct DHCP' | Out-Null
 Native $netsh @('advfirewall','firewall','add','rule','name=WenBox KVM Control','dir=in','action=allow','protocol=TCP','localport=9530','remoteip=LocalSubnet','profile=any',('program=' + (Join-Path $appRoot 'wenbox.exe')))
 Native $netsh @('advfirewall','firewall','add','rule','name=WenBox KVM Input','dir=in','action=allow','protocol=TCP','localport=9531','remoteip=LocalSubnet','profile=any',('program=' + (Join-Path $InstallRoot 'resources\kvm\input\deskflow-core.exe')))
+Native $netsh @('advfirewall','firewall','add','rule','name=WenBox Transfer HTTP','dir=in','action=allow','protocol=TCP','localport=9527','remoteip=LocalSubnet','profile=any',('program=' + (Join-Path $appRoot 'wenbox.exe')))
+Native $netsh @('advfirewall','firewall','add','rule','name=WenBox Transfer Discovery','dir=in','action=allow','protocol=UDP','localport=9528','remoteip=LocalSubnet','profile=any',('program=' + (Join-Path $appRoot 'wenbox.exe')))
+Native $netsh @('advfirewall','firewall','add','rule','name=WenBox Direct DHCP','dir=in','action=allow','protocol=UDP','localport=67','profile=any',('program=' + (Join-Path $appRoot 'wenbox.exe')))
 if ($SkipLaunch) { Native $sc @('start',$serviceName) } else { Native $sc @('start',$serviceName,'resume-user-app') }
 (Get-Service -Name $serviceName).WaitForStatus('Running',[TimeSpan]::FromSeconds(15))

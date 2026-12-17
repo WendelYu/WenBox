@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity() {
 
         setupViewPager()
         setupBottomNavigation()
+        NetworkUtils.startMonitoring(applicationContext)
         bindTransferService()
         checkPermissions()
         handleIncomingShareIntent(intent)

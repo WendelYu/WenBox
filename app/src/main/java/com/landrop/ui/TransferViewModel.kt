@@ -232,7 +232,27 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                     put("name", nickname)
                     put("platform", "Android")
                 }
-                val (code, resText) = HttpHelper.postJson("http://${room.ip}:${room.port}/api/room/join", body)
+                val candidates = room.candidateIps()
+                var response: Triple<String, Int, String>? = null
+                var lastError: Exception? = null
+                for (candidateIp in candidates) {
+                    try {
+                        val (code, resText) = HttpHelper.postJson("http://$candidateIp:${room.port}/api/room/join", body)
+                        response = Triple(candidateIp, code, resText)
+                        break
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
+                }
+                val (activeIp, code, resText) = response ?: run {
+                    val reason = lastError?.message ?: "连接超时"
+                    val vpnHint = if (NetworkUtils.isVpnActive(getApplication())) "；检测到 VPN 已开启，请尝试放行局域网或关闭 VPN" else ""
+                    _toasts.tryEmit("连接 ${room.ip}:${room.port} 失败（请确认 Windows 防火墙已放行公用网络 TCP 9527$vpnHint）: $reason")
+                    return@launch
+                }
+                val baseRoom = if (activeIp == room.ip) room else room.copy(ip = activeIp)
                 when {
                     code == 429 -> {
                         val message = runCatching { JSONObject(resText).optString("message") }.getOrNull()
@@ -242,8 +262,15 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                         val json = JSONObject(resText)
                         if (json.optBoolean("success", false)) {
                             val token = json.optString("token", "")
-                            val contentKey = json.optJSONObject("room")?.optString("contentKey", "")
+                            val roomJson = json.optJSONObject("room")
+                            val contentKey = roomJson?.optString("contentKey", "")
                                 ?: json.optString("contentKey", "")
+                            // 手动输入 IP 加入时 roomId/roomName 为空，必须用服务端返回补全（AES-GCM AAD 依赖真实 roomId）
+                            val resolvedRoom = baseRoom.copy(
+                                roomId = roomJson?.optString("roomId", "")?.takeIf { it.isNotBlank() } ?: baseRoom.roomId,
+                                roomName = roomJson?.optString("roomName", "")?.takeIf { it.isNotBlank() } ?: baseRoom.roomName,
+                                hostDevice = roomJson?.optString("hostDevice", "")?.takeIf { it.isNotBlank() } ?: baseRoom.hostDevice
+                            )
                             val dissolvedDefault = RoomManager.currentRoom?.let { it.isActive && it.autoCreated } == true
                             if (dissolvedDefault) {
                                 // A device should present one room at a time.  The
@@ -252,7 +279,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                             }
                             _state.value = _state.value.copy(
                                 mode = RoomMode.JOINED,
-                                joinedRoom = room,
+                                joinedRoom = resolvedRoom,
                                 myMemberId = json.optString("memberId", ""),
                                 joinedMessages = emptyList(),
                                 sending = false,
@@ -260,10 +287,10 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                                 joinedContentKey = contentKey,
                                 room = if (dissolvedDefault) null else _state.value.room
                             )
-                            startJoinedPolling(room)
+                            startJoinedPolling(resolvedRoom)
                             _toasts.tryEmit(
-                                if (dissolvedDefault) getApplication<Application>().getString(R.string.toast_room_joined_dissolved, room.roomName)
-                                else getApplication<Application>().getString(R.string.toast_room_joined, room.roomName)
+                                if (dissolvedDefault) getApplication<Application>().getString(R.string.toast_room_joined_dissolved, resolvedRoom.roomName)
+                                else getApplication<Application>().getString(R.string.toast_room_joined, resolvedRoom.roomName)
                             )
                         } else {
                             _toasts.tryEmit("加入失败: ${json.optString("message", "入房密码不正确")}")
@@ -271,6 +298,8 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                     }
                     else -> _toasts.tryEmit("连接房主失败: HTTP $code")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _toasts.tryEmit("网络连接异常: ${e.message}")
             } finally {
@@ -450,7 +479,15 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     fun sendMessage(text: String) {
         if (_state.value.mode == RoomMode.CLIENT || text.isBlank()) return
         val app = getApplication<Application>()
-        val myIp = NetworkUtils.getAllLocalIpAddresses(app).firstOrNull()?.ip ?: ""
+        val localIfaces = NetworkUtils.getAllLocalIpAddresses(app)
+        val myIp = if (_state.value.mode == RoomMode.JOINED) {
+            val targetIp = _state.value.joinedRoom?.ip.orEmpty()
+            NetworkUtils.findMatchingInterface(targetIp, localIfaces)?.ip ?: localIfaces.firstOrNull()?.ip ?: ""
+        } else {
+            RoomManager.currentRoom?.hostIp?.takeIf { ip -> localIfaces.any { it.ip == ip } }
+                ?: localIfaces.firstOrNull()?.ip
+                ?: ""
+        }
         val nick = nickname()
 
         if (_state.value.mode == RoomMode.HOST) {
@@ -551,10 +588,14 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                 val wireMsg = if (contentKey.isNotBlank()) {
                     ContentCrypto.encryptText(contentKey, ContentCrypto.messageAad(room.roomId), msg)
                 } else msg
+                val localIfaces = NetworkUtils.getAllLocalIpAddresses(getApplication())
+                val matchedIp = NetworkUtils.findMatchingInterface(room.ip, localIfaces)?.ip
+                    ?: localIfaces.firstOrNull()?.ip
+                    ?: ""
                 val body = JSONObject().apply {
                     put("content", wireMsg)
                     put("senderName", nickname())
-                    put("senderIp", NetworkUtils.getAllLocalIpAddresses(getApplication()).firstOrNull()?.ip ?: "")
+                    put("senderIp", matchedIp)
                     put("clientId", phoneClientId)
                 }
                 val (messageCode, _) = HttpHelper.postJson("http://${room.ip}:${room.port}/api/messages", body, headers)

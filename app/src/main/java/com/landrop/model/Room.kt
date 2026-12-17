@@ -24,8 +24,16 @@ data class DiscoveredRoom(
     val port: Int,
     val needPassword: Boolean,
     val memberCount: Int = 0,
-    var lastSeen: Long = System.currentTimeMillis()
-)
+    var lastSeen: Long = System.currentTimeMillis(),
+    val ips: List<String> = listOf(ip)
+) {
+    fun candidateIps(): List<String> {
+        val result = LinkedHashSet<String>()
+        if (ip.isNotBlank()) result.add(ip)
+        ips.forEach { if (it.isNotBlank()) result.add(it) }
+        return result.toList()
+    }
+}
 
 data class RoomMember(
     val id: String,

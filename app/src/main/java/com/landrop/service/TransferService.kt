@@ -42,7 +42,8 @@ class TransferService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        com.landrop.utils.UdpDiscoveryManager.startReceiver()
+        NetworkUtils.startMonitoring(applicationContext)
+        com.landrop.utils.UdpDiscoveryManager.startReceiver(applicationContext)
     }
 
     fun startServer(port: Int = 9527): Boolean {
@@ -148,14 +149,24 @@ class TransferService : Service() {
         }
     }
 
+    fun refreshNotification() {
+        if (!isRunning) return
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildNotification())
+        } catch (_: Exception) {}
+    }
+
     private fun buildNotification(): Notification {
         val interfaces = NetworkUtils.getAllLocalIpAddresses(this)
         val primary = interfaces.firstOrNull()
         val ip = primary?.ip ?: "0.0.0.0"
         val url = "http://$ip:$currentPort"
         val desc = when {
-            primary?.isEthernet == true -> "网线直连就绪: $url"
-            primary?.isHotspot == true -> "手机热点就绪: $url"
+            primary == null -> "等待局域网 / 有线网络连接…"
+            primary.isEthernet -> "网线直连就绪: $url"
+            primary.isUsb -> "USB 直连就绪: $url"
+            primary.isHotspot -> "手机热点就绪: $url"
             else -> "电脑端访问: $url"
         }
 

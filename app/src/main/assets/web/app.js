@@ -12,6 +12,11 @@
     let discoveryOpen = false;
     document.getElementById('btnBrowseRooms').addEventListener('click', () => selectView('view-rooms'));
     const directConnectionStatus = document.getElementById('directConnectionStatus');
+    const directDiagnosticsPanel = document.getElementById('directDiagnosticsPanel');
+    const directFirewallText = document.getElementById('directFirewallText');
+    const directDhcpText = document.getElementById('directDhcpText');
+    const btnFixWindowsFirewall = document.getElementById('btnFixWindowsFirewall');
+    const btnFixFirewallQuick = document.getElementById('btnFixFirewallQuick');
     const toast = document.getElementById('toast');
     let toastTimer;
     function setText(element, value) {
@@ -2308,6 +2313,82 @@
         }
     }
 
+    const refreshDirectNetworkDiagnostics = singleFlight(async () => {
+        const invoke = getTauriInvoke();
+        if (!invoke || !directDiagnosticsPanel) return;
+        try {
+            const diag = await invoke('get_direct_network_diagnostics_cmd');
+            if (!diag || typeof diag !== 'object') return;
+            const fw = diag.firewall || {};
+            const dhcp = diag.directDhcp || {};
+            const showPanel = !!(fw.supported || dhcp.supported);
+            directDiagnosticsPanel.hidden = !showPanel;
+            if (!showPanel) return;
+
+            if (directFirewallText) {
+                directFirewallText.textContent = fw.detail ? `防火墙：${fw.detail}` : '';
+            }
+            const needsFix = !!(fw.supported && fw.checked && fw.needsRepair);
+            if (btnFixWindowsFirewall) btnFixWindowsFirewall.hidden = !needsFix;
+            if (btnFixFirewallQuick) {
+                btnFixFirewallQuick.hidden = !needsFix;
+                btnFixFirewallQuick.title = fw.detail || '放行 Windows 公用网络入站规则（TCP 9527 / UDP 9528 / UDP 67）';
+            }
+
+            if (directDhcpText) {
+                if (dhcp.lastError) {
+                    directDhcpText.textContent = `直连分址：${dhcp.lastError}`;
+                } else if (Array.isArray(dhcp.activeAdapters) && dhcp.activeAdapters.length > 0) {
+                    const nics = dhcp.activeAdapters.map(a => `${a.name} (${a.ip})`).join('、');
+                    const peers = Array.isArray(dhcp.leasedPeers) && dhcp.leasedPeers.length > 0
+                        ? ` · 已为手机分配 ${dhcp.leasedPeers.map(p => p.ip).join('、')}`
+                        : ' · 等待直连手机获取地址';
+                    directDhcpText.textContent = `直连分址就绪：${nics}${peers}`;
+                } else if (dhcp.supported) {
+                    directDhcpText.textContent = '直连分址：待命（检测到无网关 169.254 有线网口时自动启用）';
+                } else {
+                    directDhcpText.textContent = '';
+                }
+            }
+        } catch (_) { /* Mocked or non-Windows environment without diagnostics command. */ }
+    });
+
+    async function handleFixWindowsFirewallClick(triggerBtn) {
+        const invoke = getTauriInvoke();
+        if (!invoke) return;
+        const buttons = [btnFixWindowsFirewall, btnFixFirewallQuick].filter(Boolean);
+        buttons.forEach(b => { b.disabled = true; });
+        const prevText = triggerBtn ? triggerBtn.textContent : '';
+        if (triggerBtn) triggerBtn.textContent = '正在配置…';
+        try {
+            const status = await invoke('fix_windows_firewall_cmd');
+            if (status && !status.needsRepair) {
+                showToast('已放行 Windows 直连防火墙（TCP 9527 / UDP 9528 / UDP 67）');
+            } else {
+                showToast(status?.detail || '防火墙规则已更新，请重新测试直连');
+            }
+            await refreshDirectNetworkDiagnostics();
+        } catch (err) {
+            showToast(String(err || '防火墙配置失败，请以管理员权限重试'));
+        } finally {
+            buttons.forEach(b => { b.disabled = false; });
+            if (triggerBtn && prevText) triggerBtn.textContent = prevText;
+        }
+    }
+
+    if (btnFixWindowsFirewall) {
+        btnFixWindowsFirewall.addEventListener('click', () => handleFixWindowsFirewallClick(btnFixWindowsFirewall));
+    }
+    if (btnFixFirewallQuick) {
+        btnFixFirewallQuick.addEventListener('click', () => handleFixWindowsFirewallClick(btnFixFirewallQuick));
+    }
+    const connectionDetailsEl = document.getElementById('connectionDetails');
+    if (connectionDetailsEl) {
+        connectionDetailsEl.addEventListener('toggle', () => {
+            if (connectionDetailsEl.open) refreshDirectNetworkDiagnostics();
+        });
+    }
+
     const autoConnectDirect = singleFlight(async () => {
         const invoke = getTauriInvoke();
         if (!invoke || !directAutoConnectEnabled || roomState.mode === 'joined' || isJoiningRoom || Date.now() < directRetryAt) return;
@@ -3652,6 +3733,10 @@
     });
     scheduler.add('server', 6000, checkSelfServerStatus);
     scheduler.add('direct', 2500, autoConnectDirect);
+    scheduler.add('directDiag', 8000, refreshDirectNetworkDiagnostics);
+    if (isTauriDesktop()) {
+        setTimeout(() => { refreshDirectNetworkDiagnostics(); }, 1500);
+    }
     scheduler.add('interface', 1000, () => {
         updateJoinCooldown();
         if (roomState.mode === 'client' || discoveryOpen) {
