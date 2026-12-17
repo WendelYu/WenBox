@@ -52,10 +52,11 @@
   --avatar-4: #46202f; --avatar-5: #2b3d1f; --avatar-6: #1b3946; --avatar-7: #342f47;
 
   /* Typography */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei UI", Roboto, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Microsoft YaHei UI",
+    "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", Roboto, "Segoe UI Symbol",
+    "Segoe UI Emoji", sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas,
-    "Liberation Mono", monospace;
+    "Liberation Mono", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI Symbol", monospace;
   --fs-3xs: 10px; --fs-2xs: 11px; --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px;
   --fs-xl: 20px; --fs-2xl: 24px; --fs-3xl: 30px;
   --lh-tight: 1.35; --lh-snug: 1.5; --lh-normal: 1.6;

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="dark light">
-    <meta name="wenbox-version" content="1.4.22">
+    <meta name="wenbox-version" content="1.4.23">
     <title>WenBox · 文件与消息直传</title>
     <script src="theme.js"></script>
     <link rel="icon" type="image/png" href="logo.png">
@@ -212,7 +212,7 @@
                             <input type="file" id="chatFileInput" hidden>
                         </div>
                         <div class="chat-toolbar-right">
-                            <span class="chat-input-shortcut-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift ↵</kbd> 换行</span>
+                            <span class="chat-input-shortcut-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span>
                             <button id="webBtnSendMessage" class="btn btn--primary" title="发送消息 (Enter)" type="button">
                                 <svg viewbox="0 0 24 24" width="14" height="14" fill="currentColor">
                                     <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"></path>
@@ -655,7 +655,7 @@
     </aside>
     <div class="api-main">
       <div id="apiSelectedEndpoint" class="card api-selected-endpoint" hidden></div>
-      <div class="api-request-bar"><select id="apiMethod" data-method="GET" aria-label="HTTP 方法"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option></select><input id="apiUrl" type="text" aria-label="请求 URL" placeholder="输入请求 URL，或直接粘贴 cURL 命令（如 {{baseUrl}}/orders）" autocomplete="off" spellcheck="false"><button id="apiSend" type="button" class="btn btn--primary" title="⌘ / Ctrl + Enter">发送请求</button></div>
+      <div class="api-request-bar"><select id="apiMethod" data-method="GET" aria-label="HTTP 方法"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option></select><input id="apiUrl" type="text" aria-label="请求 URL" placeholder="输入请求 URL，或直接粘贴 cURL 命令（如 {{baseUrl}}/orders）" autocomplete="off" spellcheck="false"><button id="apiSend" type="button" class="btn btn--primary" title="Ctrl / Cmd + Enter">发送请求</button></div>
       <p id="apiNotice" class="api-notice" role="status" hidden></p>
       <div class="api-workbench">
         <section class="card api-editor" aria-label="请求配置">
@@ -698,7 +698,7 @@
           <div class="about-brand-meta">
             <div class="about-title-row">
               <strong>WenBox</strong>
-              <span id="aboutVersionBadge" class="about-version-pill">v1.4.22</span>
+              <span id="aboutVersionBadge" class="about-version-pill">v1.4.23</span>
             </div>
             <div id="aboutUpdateStatus" class="about-status-line" data-state="latest">已是最新版本</div>
           </div>

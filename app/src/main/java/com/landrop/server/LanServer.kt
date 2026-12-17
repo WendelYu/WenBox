@@ -31,6 +31,53 @@ class LanServer(
         /** PIN 连续失败锁定阈值与锁定时长 (S8) */
         private const val PIN_MAX_FAILURES = 5
         private const val PIN_LOCK_MS = 60_000L
+
+        /**
+         * 直接按 UTF-8 读取 HTTP POST 请求体，绕过 NanoHTTPD 2.3.1 在 Content-Type 缺少
+         * charset=utf-8 时默认用 US-ASCII 解码导致中文变成 U+FFFD 乱码的缺陷。
+         */
+        internal fun readUtf8Stream(input: InputStream, contentLength: Int, maxBytes: Int = CTRL_MAX_BYTES): String? {
+            if (contentLength <= 0) return ""
+            if (contentLength > maxBytes) return null
+            val bytes = ByteArray(contentLength)
+            var offset = 0
+            while (offset < contentLength) {
+                val read = input.read(bytes, offset, contentLength - offset)
+                if (read <= 0) break
+                offset += read
+            }
+            if (offset == 0) return ""
+            return String(bytes, 0, offset, StandardCharsets.UTF_8)
+        }
+
+        internal fun readUtf8PostBody(session: IHTTPSession, maxBytes: Int = CTRL_MAX_BYTES): String? {
+            val contentType = session.headers["content-type"]?.trim()?.lowercase().orEmpty()
+            val contentLength = session.headers["content-length"]?.trim()?.toIntOrNull()
+            if (contentLength != null
+                && !contentType.startsWith("multipart/form-data")
+                && !contentType.startsWith("application/x-www-form-urlencoded")
+            ) {
+                return readUtf8Stream(session.inputStream, contentLength, maxBytes)
+            }
+            val map = HashMap<String, String>()
+            try {
+                session.parseBody(map)
+            } catch (_: Exception) {}
+            return getUtf8PostData(map)
+        }
+
+        internal fun getUtf8PostData(map: Map<String, String>): String? {
+            val raw = map["postData"] ?: return null
+            if (raw.any { it.code > 0xFF }) {
+                return raw
+            }
+            return try {
+                val converted = String(raw.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
+                if (converted.contains('\uFFFD')) raw else converted
+            } catch (_: Exception) {
+                raw
+            }
+        }
     }
 
     /** PIN 失败计数: 客户端 IP -> (最近失败时间, 连续失败次数) (S8) */
@@ -94,6 +141,9 @@ class LanServer(
                 uri == "/theme.js" -> serveAsset("web/theme.js", "application/javascript; charset=UTF-8")
                 uri == "/workspace.css" -> serveAsset("web/workspace.css", "text/css; charset=UTF-8")
                 uri == "/tokens.css" -> serveAsset("web/tokens.css", "text/css; charset=UTF-8")
+                uri == "/polish.css" -> serveAsset("web/polish.css", "text/css; charset=UTF-8")
+                uri == "/service-health.js" -> serveAsset("web/service-health.js", "application/javascript; charset=UTF-8")
+                uri == "/updater.js" -> serveAsset("web/updater.js", "application/javascript; charset=UTF-8")
                 uri == "/icons.svg" -> serveAsset("web/icons.svg", "image/svg+xml; charset=UTF-8")
                 uri == "/logo.png" || uri == "/favicon.png" || uri == "/apple-touch-icon.png" ->
                     serveAsset("web/logo.png", "image/png")
@@ -208,9 +258,7 @@ class LanServer(
                             "{\"success\":false,\"message\":\"本机已有进行中的房间，请直接加入该房间；如需另建新房间，请先由本机解散现有房间\"}"
                         )
                     } else {
-                        val map = HashMap<String, String>()
-                        try { session.parseBody(map) } catch (_: Exception) {}
-                        val postData = getUtf8PostData(map)
+                        val postData = readUtf8PostBody(session)
                         var rName = ""
                         var pin = ""
                         var creatorName = ""
@@ -277,9 +325,7 @@ class LanServer(
 
                 // 1.43 解散房间
                 method == Method.POST && uri == "/api/room/close" -> {
-                    val map = HashMap<String, String>()
-                    try { session.parseBody(map) } catch (_: Exception) {}
-                    val postData = getUtf8PostData(map)
+                    val postData = readUtf8PostBody(session)
                     var bodyToken: String? = null
                     if (!postData.isNullOrBlank()) {
                         try {
@@ -300,9 +346,7 @@ class LanServer(
 
                 // 1.44 加入房间
                 method == Method.POST && uri == "/api/room/join" -> {
-                    val map = HashMap<String, String>()
-                    try { session.parseBody(map) } catch (_: Exception) {}
-                    val postData = getUtf8PostData(map)
+                    val postData = readUtf8PostBody(session)
                     var pin = ""
                     var clientName = "访客设备"
                     var clientPlatform = "Browser"
@@ -369,9 +413,7 @@ class LanServer(
 
                 // 1.45 房间心跳
                 method == Method.POST && uri == "/api/room/heartbeat" -> {
-                    val map = HashMap<String, String>()
-                    try { session.parseBody(map) } catch (_: Exception) {}
-                    val postData = getUtf8PostData(map)
+                    val postData = readUtf8PostBody(session)
                     var clientName: String? = null
                     var clientPlatform: String? = null
                     var token: String? = session.headers["x-room-token"]
@@ -412,9 +454,7 @@ class LanServer(
 
                 // 1.455 离开房间
                 method == Method.POST && uri == "/api/room/leave" -> {
-                    val map = HashMap<String, String>()
-                    try { session.parseBody(map) } catch (_: Exception) {}
-                    val postData = getUtf8PostData(map)
+                    val postData = readUtf8PostBody(session)
                     var token: String? = session.headers["x-room-token"]
                     if (!postData.isNullOrBlank()) {
                         try {
@@ -460,9 +500,7 @@ class LanServer(
 
                 // 1.47 切换展示网卡 IP
                 method == Method.POST && uri.startsWith("/api/room/set_ip") -> {
-                    val map = HashMap<String, String>()
-                    try { session.parseBody(map) } catch (_: Exception) {}
-                    val postData = getUtf8PostData(map)
+                    val postData = readUtf8PostBody(session)
                     var requestedIp = ""
                     if (!postData.isNullOrBlank()) {
                         try {
@@ -753,7 +791,7 @@ class LanServer(
                 val protected = com.landrop.security.KeyExchange.protect(json, session.headers["x-wenbox-key"])
                 cors(newFixedLengthResponse(response.status, "application/json; charset=UTF-8", protected.toString()), session)
             } catch (_: Exception) {
-                cors(newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", "{\"success\":false,\"message\":\"密钥协商失败，请升级两端后重试\"}"), session)
+                cors(newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json; charset=UTF-8", "{\"success\":false,\"message\":\"密钥协商失败，请升级两端后重试\"}"), session)
             }
         }
         return cors(response, session)
@@ -803,7 +841,7 @@ class LanServer(
 
         return newFixedLengthResponse(
             Response.Status.BAD_REQUEST,
-            "application/json",
+            "application/json; charset=UTF-8",
             "{\"success\": false, \"message\": \"No file received\"}"
         )
     }
@@ -1021,9 +1059,7 @@ class LanServer(
     }
 
     private fun handleSendMessage(session: IHTTPSession): Response {
-        val map = HashMap<String, String>()
-        try { session.parseBody(map) } catch (_: Exception) {}
-        val postData = getUtf8PostData(map)
+        val postData = readUtf8PostBody(session)
         var content = ""
         var senderName = "成员"
         var senderIp = ""
@@ -1081,18 +1117,13 @@ class LanServer(
 
         return newFixedLengthResponse(
             Response.Status.BAD_REQUEST,
-            "application/json",
+            "application/json; charset=UTF-8",
             "{\"success\": false, \"message\": \"Content cannot be empty\"}"
         )
     }
 
     private fun handleProbe(session: IHTTPSession): Response {
-        val map = HashMap<String, String>()
-        try {
-            session.parseBody(map)
-        } catch (_: Exception) {}
-
-        val postData = getUtf8PostData(map)
+        val postData = readUtf8PostBody(session)
         var devName = "未知设备"
         var devPlatform = "Windows"
         var devPort = 9527
@@ -1135,19 +1166,6 @@ class LanServer(
             ByteArrayInputStream(respBytes),
             respBytes.size.toLong()
         )
-    }
-
-    private fun getUtf8PostData(map: Map<String, String>): String? {
-        val raw = map["postData"] ?: return null
-        if (raw.any { it.code > 0xFF }) {
-            return raw
-        }
-        return try {
-            val converted = String(raw.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
-            if (converted.contains('\uFFFD')) raw else converted
-        } catch (_: Exception) {
-            raw
-        }
     }
 
     /**

@@ -1,3 +1,11 @@
+## WenBox v1.4.23 · 修复 Windows 端火绒 PowerShell 告警与跨端中文昵称/房间名乱码
+
+- 彻底消除 Windows 端运行时 PowerShell 调用：防火墙状态自检改为进程内直接通过 Win32 注册表 API（`RegOpenKeyExW` / `RegEnumValueW`）读取，零子进程、不再触发火绒高频告警；移除前端 8 秒后台轮询，仅在启动、打开「连接详情」及修复后按需检测；点击「一键放行直连防火墙」时通过 `ShellExecuteExW("runas")` 自提权并直接调用 `System32\netsh.exe`。
+- 修复 Windows 加入安卓房间或通过浏览器连接安卓端时成员名称与房间名后缀乱码问题：安卓端 `LanServer` 所有 JSON POST 接口改为直接按 UTF-8 读取原始请求体字节流（绕过 `NanoHTTPD 2.3.1` 在无 `charset=utf-8` 时默认按 `US-ASCII` 解码导致中文变成 `U+FFFD` 乱码的缺陷），Web 前端所有 JSON 请求统一显式附带 `Content-Type: application/json; charset=utf-8`。
+- 补齐安卓内置 Web 服务缺失的 `/polish.css`、`/service-health.js`、`/updater.js` 静态路由，优化 Windows 字体回退栈（`Microsoft YaHei UI` / `Segoe UI Symbol`）并修复 NSIS 安装脚本 UTF-8 BOM 编码。
+
+---
+
 ## WenBox v1.4.22 · 安卓拓展坞有线直连、源 IP 路由绑定与 Windows 直连自动分址
 
 - 全面重构 Android 局域网与有线直连网络栈：通过 `ConnectivityManager` 显式申请并监听无外网 `TRANSPORT_ETHERNET` 与系统共享状态变化，过滤 `v4-rmnet*`/`clat*`/`tun*` 等干扰网卡，有线与 USB 直连自动优先于 Wi-Fi 展示并实时刷新本机访问地址、二维码与前台通知栏。

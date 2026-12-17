@@ -1,11 +1,21 @@
 //! Windows runtime firewall inspection & one-click UAC repair for WenBox direct links.
-//! Covers both installed builds and portable (`wenbox.exe`) runs where NSIS rules were not applied.
-use base64::Engine;
+//!
+//! Design:
+//! - Inspection reads Windows Defender Firewall rules directly in-process from HKLM Registry
+//!   (`RegOpenKeyExW` / `RegEnumValueW`): ZERO child processes, ZERO PowerShell, ZERO AV alerts,
+//!   and native UTF-16LE decoding with zero GBK/CP936 mojibake.
+//! - One-click repair self-elevates `wenbox.exe --repair-firewall` via Win32 `ShellExecuteExW`
+//!   (`"runas"`), and the elevated child invokes `System32\netsh.exe` directly via UTF-16 args.
 use serde::Serialize;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const RULE_TRANSFER_HTTP: &str = "WenBox Transfer HTTP";
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const RULE_TRANSFER_DISCOVERY: &str = "WenBox Transfer Discovery";
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const RULE_DIRECT_DHCP: &str = "WenBox Direct DHCP";
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const REPAIR_FIREWALL_ARG: &str = "--repair-firewall";
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -41,119 +51,144 @@ fn normalize_windows_path(path: &str) -> String {
     without_verbatim.replace('/', r"\").to_ascii_lowercase()
 }
 
-fn profile_covers_public(profile: &serde_json::Value) -> bool {
-    match profile {
-        serde_json::Value::Number(num) => {
-            // NetFirewallRule Profile enum: Any = 0, Domain = 1, Private = 2, Public = 4.
-            match num.as_u64() {
-                Some(0) => true,
-                Some(mask) => (mask & 4) != 0,
-                None => false,
+fn expand_basic_windows_vars(path: &str) -> String {
+    let mut out = path.to_string();
+    for var in ["SystemDrive", "ProgramFiles", "ProgramFiles(x86)", "SystemRoot", "LOCALAPPDATA", "USERPROFILE"] {
+        if let Ok(val) = std::env::var(var) {
+            let needle = format!("%{}%", var);
+            if let Some(pos) = out.to_ascii_lowercase().find(&needle.to_ascii_lowercase()) {
+                out.replace_range(pos..pos + needle.len(), &val);
             }
         }
-        serde_json::Value::String(s) => {
-            let lower = s.to_ascii_lowercase();
-            lower == "any"
-                || lower.contains("public")
-                || lower.contains("公用")
-                || lower == "0"
-                || lower.parse::<u64>().map(|m| m == 0 || (m & 4) != 0).unwrap_or(false)
+    }
+    out
+}
+
+fn profile_tokens_cover_public(profiles: &[&str]) -> bool {
+    // In Windows Firewall Registry syntax, omitting `Profile=` means ALL profiles (Domain+Private+Public).
+    if profiles.is_empty() {
+        return true;
+    }
+    profiles.iter().any(|raw| {
+        let lower = raw.trim().to_ascii_lowercase();
+        lower == "any"
+            || lower == "all"
+            || lower.contains("public")
+            || lower == "0"
+            || lower.parse::<u64>().map(|m| m == 0 || (m & 4) != 0).unwrap_or(false)
+    })
+}
+
+fn protocol_matches_value(protocol: Option<&str>, expected_num: &str, expected_name: &str) -> bool {
+    match protocol {
+        None => true, // Omitted Protocol= applies to all protocols
+        Some(raw) => {
+            let trimmed = raw.trim();
+            trimmed.eq_ignore_ascii_case("any")
+                || trimmed == "256"
+                || trimmed == expected_num
+                || trimmed.eq_ignore_ascii_case(expected_name)
         }
-        _ => false,
     }
 }
 
-fn protocol_matches(value: &serde_json::Value, expected: &str) -> bool {
-    let Some(s) = value.as_str() else {
-        return false;
-    };
-    let lower = s.trim().to_ascii_lowercase();
-    lower == "any" || lower.eq_ignore_ascii_case(expected)
-}
-
-fn port_matches(value: &serde_json::Value, expected_port: u16) -> bool {
+fn port_list_matches(lports: &[&str], expected_port: u16) -> bool {
+    // Omitted LPort= applies to all local ports (e.g. app-wide allow rules created by Defender popup).
+    if lports.is_empty() {
+        return true;
+    }
     let port_str = expected_port.to_string();
-    match value {
-        serde_json::Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.eq_ignore_ascii_case("any") {
+    lports.iter().any(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("any") || trimmed == "*" {
+            return true;
+        }
+        trimmed.split(',').any(|item| {
+            let item = item.trim();
+            if item == port_str {
                 return true;
             }
-            trimmed.split(',').any(|item| {
-                let item = item.trim();
-                if item == port_str {
-                    return true;
+            if let Some((start, end)) = item.split_once('-') {
+                if let (Ok(a), Ok(b)) = (start.trim().parse::<u16>(), end.trim().parse::<u16>()) {
+                    return expected_port >= a && expected_port <= b;
                 }
-                if let Some((start, end)) = item.split_once('-') {
-                    if let (Ok(a), Ok(b)) = (start.trim().parse::<u16>(), end.trim().parse::<u16>()) {
-                        return expected_port >= a && expected_port <= b;
-                    }
-                }
-                false
-            })
-        }
-        serde_json::Value::Array(arr) => arr.iter().any(|v| port_matches(v, expected_port)),
-        serde_json::Value::Number(n) => n.as_u64() == Some(u64::from(expected_port)),
-        _ => false,
-    }
-}
-
-fn program_matches(value: &serde_json::Value, exe_path: &str) -> bool {
-    let Some(raw) = value.as_str() else {
-        return true;
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("any") {
-        return true;
-    }
-    if exe_path.is_empty() {
-        return true;
-    }
-    normalize_windows_path(trimmed) == normalize_windows_path(exe_path)
-}
-
-/// Evaluate the JSON emitted by PowerShell's `Get-NetFirewallRule` query.
-pub fn evaluate_rules_json(json: &str, exe_path: &str) -> FirewallRuleStatus {
-    let trimmed = json.trim();
-    let entries: Vec<serde_json::Value> = if trimmed.is_empty() {
-        Vec::new()
-    } else {
-        match serde_json::from_str::<serde_json::Value>(trimmed) {
-            Ok(serde_json::Value::Array(arr)) => arr,
-            Ok(obj @ serde_json::Value::Object(_)) => vec![obj],
-            _ => {
-                return FirewallRuleStatus {
-                    supported: true,
-                    checked: false,
-                    http_allowed: false,
-                    discovery_allowed: false,
-                    dhcp_allowed: false,
-                    needs_repair: true,
-                    exe_path: exe_path.to_string(),
-                    detail: "无法解析 Windows 防火墙规则输出".into(),
-                };
             }
-        }
-    };
+            false
+        })
+    })
+}
 
+/// Evaluate Windows Firewall rule strings read from:
+/// `HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules`
+/// Example format:
+/// `v2.31|Action=Allow|Active=TRUE|Dir=In|Protocol=6|LPort=9527|App=C:\WenBox\wenbox.exe|Name=WenBox Transfer HTTP|`
+pub fn evaluate_registry_rules(rules: &[String], exe_path: &str) -> FirewallRuleStatus {
+    let target_exe = normalize_windows_path(exe_path);
     let mut http_allowed = false;
     let mut discovery_allowed = false;
     let mut dhcp_allowed = false;
 
-    for item in entries {
-        if !profile_covers_public(&item["profile"]) {
+    for rule in rules {
+        let mut action: Option<&str> = None;
+        let mut active: Option<&str> = None;
+        let mut dir: Option<&str> = None;
+        let mut protocol: Option<&str> = None;
+        let mut app: Option<&str> = None;
+        let mut profiles: Vec<&str> = Vec::new();
+        let mut lports: Vec<&str> = Vec::new();
+
+        for part in rule.split('|') {
+            let Some((key, val)) = part.split_once('=') else {
+                continue;
+            };
+            match key.trim() {
+                k if k.eq_ignore_ascii_case("Action") => action = Some(val.trim()),
+                k if k.eq_ignore_ascii_case("Active") => active = Some(val.trim()),
+                k if k.eq_ignore_ascii_case("Dir") => dir = Some(val.trim()),
+                k if k.eq_ignore_ascii_case("Profile") => profiles.push(val.trim()),
+                k if k.eq_ignore_ascii_case("Protocol") => protocol = Some(val.trim()),
+                k if k.eq_ignore_ascii_case("LPort") => lports.push(val.trim()),
+                k if k.eq_ignore_ascii_case("App") => app = Some(val.trim()),
+                _ => {}
+            }
+        }
+
+        if !action.is_some_and(|v| v.eq_ignore_ascii_case("Allow")) {
             continue;
         }
-        if !program_matches(&item["program"], exe_path) {
+        if !active.is_some_and(|v| v.eq_ignore_ascii_case("TRUE")) {
             continue;
         }
-        if protocol_matches(&item["protocol"], "TCP") && port_matches(&item["port"], 9527) {
+        if !dir.is_some_and(|v| v.eq_ignore_ascii_case("In")) {
+            continue;
+        }
+        if !profile_tokens_cover_public(&profiles) {
+            continue;
+        }
+
+        // Match either our exact executable path OR port-only rule (no App= specified) with explicit port.
+        let app_matched = match app {
+            Some(a) if !a.is_empty() && !a.eq_ignore_ascii_case("any") => {
+                if target_exe.is_empty() {
+                    true
+                } else {
+                    let expanded = expand_basic_windows_vars(a);
+                    normalize_windows_path(&expanded) == target_exe
+                }
+            }
+            _ => !lports.is_empty(), // Avoid treating a global allow-all rule without App & LPort as valid
+        };
+        if !app_matched {
+            continue;
+        }
+
+        if protocol_matches_value(protocol, "6", "TCP") && port_list_matches(&lports, 9527) {
             http_allowed = true;
         }
-        if protocol_matches(&item["protocol"], "UDP") && port_matches(&item["port"], 9528) {
+        if protocol_matches_value(protocol, "17", "UDP") && port_list_matches(&lports, 9528) {
             discovery_allowed = true;
         }
-        if protocol_matches(&item["protocol"], "UDP") && port_matches(&item["port"], 67) {
+        if protocol_matches_value(protocol, "17", "UDP") && port_list_matches(&lports, 67) {
             dhcp_allowed = true;
         }
     }
@@ -172,7 +207,7 @@ pub fn evaluate_rules_json(json: &str, exe_path: &str) -> FirewallRuleStatus {
             missing.push("UDP 9528");
         }
         format!(
-            "Windows 公用网络防火墙缺少入站放行规则（{}），可能导致网线直连时手机无法加入或无法互发现",
+            "Windows 公用网络防火墙缺少入站放行规则（{}），网线直连时可能拦截手机加入或互发现",
             missing.join(" / ")
         )
     };
@@ -189,39 +224,9 @@ pub fn evaluate_rules_json(json: &str, exe_path: &str) -> FirewallRuleStatus {
     }
 }
 
-pub fn build_repair_script(exe_path: &str) -> Result<String, String> {
-    let clean = exe_path.trim().trim_matches('"');
-    let clean = clean.strip_prefix(r"\\?\").unwrap_or(clean);
-    if clean.is_empty() || clean.chars().any(|c| c.is_control()) {
-        return Err("无效的可执行文件路径".into());
-    }
-    let ps_escaped = clean.replace('\'', "''");
-    Ok(format!(
-        "$ErrorActionPreference = 'Stop'\n\
-         $exe = '{exe}'\n\
-         $netsh = Join-Path $env:WINDIR 'System32\\netsh.exe'\n\
-         & $netsh advfirewall firewall delete rule name='{http}' | Out-Null\n\
-         & $netsh advfirewall firewall delete rule name='{disc}' | Out-Null\n\
-         & $netsh advfirewall firewall delete rule name='{dhcp}' | Out-Null\n\
-         & $netsh advfirewall firewall add rule name='{http}' dir=in action=allow protocol=TCP localport=9527 remoteip=LocalSubnet profile=any (\"program=\" + $exe) | Out-Null\n\
-         if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n\
-         & $netsh advfirewall firewall add rule name='{disc}' dir=in action=allow protocol=UDP localport=9528 remoteip=LocalSubnet profile=any (\"program=\" + $exe) | Out-Null\n\
-         if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n\
-         & $netsh advfirewall firewall add rule name='{dhcp}' dir=in action=allow protocol=UDP localport=67 profile=any (\"program=\" + $exe) | Out-Null\n\
-         if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n",
-        exe = ps_escaped,
-        http = RULE_TRANSFER_HTTP,
-        disc = RULE_TRANSFER_DISCOVERY,
-        dhcp = RULE_DIRECT_DHCP
-    ))
-}
-
-pub fn encode_powershell_utf16le(script: &str) -> String {
-    let mut bytes = Vec::with_capacity(script.len() * 2);
-    for unit in script.encode_utf16() {
-        bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    base64::engine::general_purpose::STANDARD.encode(bytes)
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 #[cfg(windows)]
@@ -236,62 +241,96 @@ fn current_exe_clean() -> String {
 }
 
 #[cfg(windows)]
-pub fn check_status() -> FirewallRuleStatus {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let exe_path = current_exe_clean();
-    let ps_exe = exe_path.replace('\'', "''");
-    let query_script = format!(
-        "$ErrorActionPreference='SilentlyContinue'\n\
-         $target='{exe}'.ToLowerInvariant()\n\
-         $names=@('{http}','{disc}','{dhcp}')\n\
-         $out=@()\n\
-         $rules=Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True\n\
-         foreach($r in $rules){{\n\
-           $app=($r | Get-NetFirewallApplicationFilter | Select-Object -First 1).Program\n\
-           $matchName=$names -contains $r.DisplayName\n\
-           $matchExe=$app -and ($app.Trim('\"').ToLowerInvariant() -eq $target)\n\
-           if(-not $matchName -and -not $matchExe){{ continue }}\n\
-           $pf=$r | Get-NetFirewallPortFilter | Select-Object -First 1\n\
-           $out += [pscustomobject]@{{ name=$r.DisplayName; profile=[string]$r.Profile; protocol=[string]$pf.Protocol; port=$pf.LocalPort; program=[string]$app }}\n\
-         }}\n\
-         if($out.Count -eq 0){{ '[]' }} else {{ $out | ConvertTo-Json -Compress -Depth 3 }}\n",
-        exe = ps_exe,
-        http = RULE_TRANSFER_HTTP,
-        disc = RULE_TRANSFER_DISCOVERY,
-        dhcp = RULE_DIRECT_DHCP
-    );
-    let encoded = encode_powershell_utf16le(&query_script);
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match output {
-        Ok(out) if out.status.success() => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            evaluate_rules_json(&stdout, &exe_path)
-        }
-        Ok(out) => FirewallRuleStatus {
-            supported: true,
-            checked: false,
-            http_allowed: false,
-            discovery_allowed: false,
-            dhcp_allowed: false,
-            needs_repair: true,
-            exe_path,
-            detail: format!("查询防火墙规则失败: {}", String::from_utf8_lossy(&out.stderr).trim()),
-        },
-        Err(err) => FirewallRuleStatus {
-            supported: true,
-            checked: false,
-            http_allowed: false,
-            discovery_allowed: false,
-            dhcp_allowed: false,
-            needs_repair: true,
-            exe_path,
-            detail: format!("无法启动 PowerShell 查询防火墙状态: {}", err),
-        },
+fn read_registry_firewall_rules(subkey: &str) -> Vec<String> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+        REG_EXPAND_SZ, REG_SZ,
+    };
+
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey: HKEY = ptr::null_mut();
+    // SAFETY: valid NUL-terminated UTF-16 subkey path and output HKEY pointer.
+    let rc = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if rc != ERROR_SUCCESS || hkey.is_null() {
+        return Vec::new();
     }
+
+    let mut rules = Vec::new();
+    let mut index: u32 = 0;
+    let mut name_buf = vec![0u16; 512];
+    let mut data_buf = vec![0u8; 4096];
+
+    loop {
+        let mut name_len = name_buf.len() as u32;
+        let mut data_len = data_buf.len() as u32;
+        let mut value_type: u32 = 0;
+        // SAFETY: buffers are writable with exact capacities passed to RegEnumValueW.
+        let status = unsafe {
+            RegEnumValueW(
+                hkey,
+                index,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                ptr::null(),
+                &mut value_type,
+                data_buf.as_mut_ptr(),
+                &mut data_len,
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if status == ERROR_MORE_DATA {
+            if (data_len as usize) > data_buf.len() && (data_len as usize) <= 65536 {
+                data_buf.resize(data_len as usize, 0);
+                continue;
+            }
+            if name_buf.len() < 4096 {
+                name_buf.resize(name_buf.len() * 2, 0);
+                continue;
+            }
+            index += 1;
+            continue;
+        }
+        if status != ERROR_SUCCESS {
+            break;
+        }
+        index += 1;
+
+        if value_type == REG_SZ || value_type == REG_EXPAND_SZ {
+            let byte_len = (data_len as usize).min(data_buf.len());
+            let word_len = byte_len / 2;
+            let mut words = Vec::with_capacity(word_len);
+            for chunk in data_buf[..word_len * 2].chunks_exact(2) {
+                let unit = u16::from_le_bytes([chunk[0], chunk[1]]);
+                if unit == 0 {
+                    break;
+                }
+                words.push(unit);
+            }
+            if !words.is_empty() {
+                rules.push(String::from_utf16_lossy(&words));
+            }
+        }
+    }
+
+    // SAFETY: hkey was successfully opened by RegOpenKeyExW above.
+    unsafe { RegCloseKey(hkey) };
+    rules
+}
+
+#[cfg(windows)]
+pub fn check_status() -> FirewallRuleStatus {
+    let exe_path = current_exe_clean();
+    let mut rules = read_registry_firewall_rules(
+        r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules",
+    );
+    rules.extend(read_registry_firewall_rules(
+        r"SOFTWARE\Policies\Microsoft\WindowsFirewall\FirewallRules",
+    ));
+    evaluate_registry_rules(&rules, &exe_path)
 }
 
 #[cfg(not(windows))]
@@ -299,34 +338,105 @@ pub fn check_status() -> FirewallRuleStatus {
     FirewallRuleStatus::unsupported()
 }
 
+/// Runs inside the UAC-elevated child (`wenbox.exe --repair-firewall`).
+/// Calls `System32\netsh.exe` directly via UTF-16 `CreateProcessW` (no PowerShell, no cmd.exe).
 #[cfg(windows)]
-pub fn repair_firewall() -> Result<FirewallRuleStatus, String> {
+pub fn run_elevated_repair_cli() -> i32 {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
+
     let exe_path = current_exe_clean();
-    let repair_script = build_repair_script(&exe_path)?;
-    let encoded_inner = encode_powershell_utf16le(&repair_script);
-    let launcher = format!(
-        "$p = Start-Process -FilePath (Join-Path $env:WINDIR 'System32\\WindowsPowerShell\\v1.0\\powershell.exe') \
-         -ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-EncodedCommand','{inner}') \
-         -Verb RunAs -Wait -PassThru -WindowStyle Hidden\n\
-         if ($null -eq $p) {{ exit 1 }}\n\
-         exit $p.ExitCode\n",
-        inner = encoded_inner
-    );
-    let encoded_outer = encode_powershell_utf16le(&launcher);
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded_outer])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("无法拉起管理员授权添加防火墙规则: {}", e))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "用户取消了管理员授权，或防火墙规则写入失败".into()
-        } else {
-            format!("防火墙规则配置失败: {}", stderr)
-        });
+    if exe_path.is_empty() {
+        return 1;
+    }
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let netsh = format!(r"{}\System32\netsh.exe", windir.trim_end_matches('\\'));
+    let program_arg = format!("program={}", exe_path);
+
+    for name in [RULE_TRANSFER_HTTP, RULE_TRANSFER_DISCOVERY, RULE_DIRECT_DHCP] {
+        let _ = std::process::Command::new(&netsh)
+            .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", name)])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+
+    let add_commands: [Vec<String>; 3] = [
+        vec![
+            "advfirewall".into(), "firewall".into(), "add".into(), "rule".into(),
+            format!("name={}", RULE_TRANSFER_HTTP),
+            "dir=in".into(), "action=allow".into(), "protocol=TCP".into(),
+            "localport=9527".into(), "remoteip=LocalSubnet".into(), "profile=any".into(),
+            program_arg.clone(),
+        ],
+        vec![
+            "advfirewall".into(), "firewall".into(), "add".into(), "rule".into(),
+            format!("name={}", RULE_TRANSFER_DISCOVERY),
+            "dir=in".into(), "action=allow".into(), "protocol=UDP".into(),
+            "localport=9528".into(), "remoteip=LocalSubnet".into(), "profile=any".into(),
+            program_arg.clone(),
+        ],
+        vec![
+            "advfirewall".into(), "firewall".into(), "add".into(), "rule".into(),
+            format!("name={}", RULE_DIRECT_DHCP),
+            "dir=in".into(), "action=allow".into(), "protocol=UDP".into(),
+            "localport=67".into(), "profile=any".into(),
+            program_arg,
+        ],
+    ];
+
+    for args in &add_commands {
+        let ok = std::process::Command::new(&netsh)
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return 2;
+        }
+    }
+    0
+}
+
+#[cfg(windows)]
+pub fn repair_firewall() -> Result<FirewallRuleStatus, String> {
+    use std::mem;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+
+    let exe_path = current_exe_clean();
+    if exe_path.is_empty() {
+        return Err("无法获取当前程序路径".into());
+    }
+    let verb = to_wide_null("runas");
+    let file = to_wide_null(&exe_path);
+    let params = to_wide_null(REPAIR_FIREWALL_ARG);
+
+    // SAFETY: SHELLEXECUTEINFOW is a POD C struct; zero-init + cbSize + valid UTF-16 pointers.
+    let mut info: SHELLEXECUTEINFOW = unsafe { mem::zeroed() };
+    info.cbSize = mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = 0; // SW_HIDE
+
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok == 0 {
+        return Err("已取消管理员授权，未能修改 Windows 防火墙规则".into());
+    }
+
+    let mut exit_code: u32 = 1;
+    if !info.hProcess.is_null() {
+        unsafe {
+            WaitForSingleObject(info.hProcess, 60_000);
+            GetExitCodeProcess(info.hProcess, &mut exit_code);
+            CloseHandle(info.hProcess);
+        }
+    }
+    if exit_code != 0 {
+        return Err(format!("写入防火墙规则失败（退出码 {}）", exit_code));
     }
     Ok(check_status())
 }
@@ -341,24 +451,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn evaluates_public_rules_and_detects_missing_ports() {
+    fn evaluates_registry_rules_for_public_profile_and_missing_ports() {
         let exe = r"C:\Program Files\WenBox\wenbox.exe";
-        let only_private = r#"[
-            {"name":"WenBox","profile":"Private","protocol":"TCP","port":"9527","program":"C:\\Program Files\\WenBox\\wenbox.exe"},
-            {"name":"WenBox","profile":"Private","protocol":"UDP","port":"9528","program":"C:\\Program Files\\WenBox\\wenbox.exe"}
-        ]"#;
-        let status = evaluate_rules_json(only_private, exe);
+        let only_private = vec![
+            r"v2.31|Action=Allow|Active=TRUE|Dir=In|Profile=Private|Protocol=6|LPort=9527|App=C:\Program Files\WenBox\wenbox.exe|Name=WenBox|".to_string(),
+            r"v2.31|Action=Allow|Active=TRUE|Dir=In|Profile=Private|Protocol=17|LPort=9528|App=C:\Program Files\WenBox\wenbox.exe|Name=WenBox|".to_string(),
+        ];
+        let status = evaluate_registry_rules(&only_private, exe);
         assert!(status.checked);
         assert!(!status.http_allowed);
         assert!(!status.discovery_allowed);
         assert!(status.needs_repair);
 
-        let all_allowed = r#"[
-            {"name":"WenBox Transfer HTTP","profile":"Any","protocol":"TCP","port":"9527","program":"c:\\program files\\wenbox\\wenbox.exe"},
-            {"name":"WenBox Transfer Discovery","profile":"Public, Private","protocol":"UDP","port":"9528","program":"C:\\Program Files\\WenBox\\wenbox.exe"},
-            {"name":"WenBox Direct DHCP","profile":4,"protocol":"UDP","port":"67","program":"C:\\Program Files\\WenBox\\wenbox.exe"}
-        ]"#;
-        let ok = evaluate_rules_json(all_allowed, exe);
+        // Omitted Profile= means ALL profiles (netsh profile=any); repeated Profile=Private|Profile=Public also covers Public.
+        let all_allowed = vec![
+            r"v2.31|Action=Allow|Active=TRUE|Dir=In|Protocol=6|LPort=9527|App=c:\program files\wenbox\wenbox.exe|Name=WenBox Transfer HTTP|".to_string(),
+            r"v2.31|Action=Allow|Active=TRUE|Dir=In|Profile=Private|Profile=Public|Protocol=17|LPort=9528|App=C:\Program Files\WenBox\wenbox.exe|Name=WenBox Transfer Discovery|".to_string(),
+            r"v2.31|Action=Allow|Active=TRUE|Dir=In|Protocol=17|LPort=67|App=C:\Program Files\WenBox\wenbox.exe|Name=WenBox Direct DHCP|".to_string(),
+        ];
+        let ok = evaluate_registry_rules(&all_allowed, exe);
         assert!(ok.http_allowed);
         assert!(ok.discovery_allowed);
         assert!(ok.dhcp_allowed);
@@ -366,29 +477,30 @@ mod tests {
     }
 
     #[test]
-    fn handles_powershell_single_object_json_and_wrong_program_path() {
-        let single = r#"{"name":"WenBox Transfer HTTP","profile":"Any","protocol":"TCP","port":"9527","program":"D:\\Other\\wenbox.exe"}"#;
-        let wrong = evaluate_rules_json(single, r"C:\WenBox\wenbox.exe");
-        assert!(!wrong.http_allowed);
-        assert!(wrong.needs_repair);
+    fn recognizes_defender_popup_app_wide_allow_rules_and_rejects_disabled_or_other_exe() {
+        let exe = r"\\?\D:\Tools\WenBox\wenbox.exe";
+        let rules = vec![
+            // Disabled rule must be ignored
+            r"v2.31|Action=Allow|Active=FALSE|Dir=In|Profile=Public|Protocol=6|LPort=9527|App=D:\Tools\WenBox\wenbox.exe|Name=Disabled|".to_string(),
+            // Wrong executable must be ignored
+            r"v2.31|Action=Allow|Active=TRUE|Dir=In|Profile=Public|Protocol=6|LPort=9527|App=C:\Other\wenbox.exe|Name=Other|".to_string(),
+            // Windows Defender popup app-wide rule (no LPort= and no Protocol=)
+            r"v2.31|Action=Allow|Active=TRUE|Dir=In|Profile=Public|App=D:\Tools\WenBox\wenbox.exe|Name=wenbox.exe|".to_string(),
+        ];
+        let status = evaluate_registry_rules(&rules, exe);
+        assert!(status.http_allowed);
+        assert!(status.discovery_allowed);
+        assert!(status.dhcp_allowed);
+        assert!(!status.needs_repair);
 
-        let right = evaluate_rules_json(single, r"\\?\D:\Other\wenbox.exe");
-        assert!(right.http_allowed);
-        assert!(!right.discovery_allowed);
-        assert!(right.needs_repair);
-    }
-
-    #[test]
-    fn builds_safe_repair_script_and_utf16le_base64() {
-        let script = build_repair_script(r"\\?\C:\Users\O'Neil\WenBox\wenbox.exe").unwrap();
-        assert!(script.contains(r"C:\Users\O''Neil\WenBox\wenbox.exe"));
-        assert!(script.contains("localport=9527"));
-        assert!(script.contains("localport=9528"));
-        assert!(script.contains("localport=67"));
-        assert!(script.contains("profile=any"));
-
-        let encoded = encode_powershell_utf16le("hi");
-        assert_eq!(encoded, "aABpAA==");
-        assert!(build_repair_script("C:\\bad\npath\\wenbox.exe").is_err());
+        // Outbound or Block rules must never satisfy inbound allow checks
+        let block_and_out = vec![
+            r"v2.31|Action=Block|Active=TRUE|Dir=In|Profile=Public|App=D:\Tools\WenBox\wenbox.exe|Name=Block|".to_string(),
+            r"v2.31|Action=Allow|Active=TRUE|Dir=Out|Profile=Public|App=D:\Tools\WenBox\wenbox.exe|Name=Out|".to_string(),
+        ];
+        let blocked = evaluate_registry_rules(&block_and_out, exe);
+        assert!(!blocked.http_allowed);
+        assert!(!blocked.discovery_allowed);
+        assert!(blocked.needs_repair);
     }
 }

@@ -132,7 +132,9 @@ async function main() {
             fs.copyFileSync(path.join(root, 'src-tauri/installer/install-service.ps1'), path.join(stage, 'install-service.ps1'));
             const helper = path.join(root, 'src-tauri/installer/install-service.ps1').replaceAll('$', () => '$$');
             const template = fs.readFileSync(path.join(root, 'src-tauri/installer/windows.nsi'), 'utf8').replaceAll('@@WENBOX_SERVICE_HELPER@@', helper).replaceAll('@@WENBOX_RUNTIME_PAYLOAD@@', output.replaceAll('$', () => '$$'));
-            fs.writeFileSync(path.join(stage, 'installer.nsi'), template);
+            // Ensure UTF-8 BOM so makensis.exe on English Windows runners decodes Chinese NSIS strings as UTF-8 instead of CP1252.
+            const withBom = template.startsWith('\uFEFF') ? template : ('\uFEFF' + template);
+            fs.writeFileSync(path.join(stage, 'installer.nsi'), withBom, 'utf8');
             fs.rmSync(unpack, { recursive: true });
         }
         for (const mount of mounted.splice(0)) run('/usr/bin/hdiutil', ['detach', mount], { stdio: 'ignore' });

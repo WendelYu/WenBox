@@ -669,7 +669,7 @@
         const revision = roomRevision;
         try {
             const response = await fetch(currentTargetBaseUrl + '/api/room/join', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8' },
                 body: JSON.stringify({ resumeRoomId: roomState.roomInfo?.roomId, pin: joinedPin, name: getClientSenderName(), platform: detectClientPlatform() })
             });
             const result = await response.json();
@@ -1403,7 +1403,7 @@
         } else {
             fetch(getApiOrigin() + '/api/room/set_ip', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
                 body: JSON.stringify({ ip })
             }).then(() => {
                 pollRoomMembers();
@@ -1538,11 +1538,11 @@
         const url = context.base + '/api/room/leave';
         const body = JSON.stringify({ token: context.token });
         if (unloading && navigator.sendBeacon && !window.WenBox.needsNativeTransport()) {
-            const blob = new Blob([body], { type: 'application/json' });
+            const blob = new Blob([body], { type: 'application/json; charset=utf-8' });
             if (navigator.sendBeacon(url, blob)) return;
         }
         return fetchWithTimeout(url, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true
+            method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8' }, body, keepalive: true
         }, 1800, 0).catch(() => {});
     }
     window.addEventListener('pagehide', () => {
@@ -1876,7 +1876,7 @@
                 } else {
                     const resp = await fetch(getApiOrigin() + '/api/room/create', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json; charset=utf-8' },
                         body: JSON.stringify({
                             roomName: rName,
                             pin: rPin,
@@ -1931,7 +1931,7 @@
                     const res = await fetch(getApiOrigin() + '/api/room/close', {
                         method: 'POST',
                         headers: {
-                            'Content-Type': 'application/json',
+                            'Content-Type': 'application/json; charset=utf-8',
                             'X-Host-Token': savedToken
                         },
                         body: JSON.stringify({ hostToken: savedToken })
@@ -2240,7 +2240,7 @@
                     try {
                         const resp = await fetch(`${candidateUrl}/api/room/join`, {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json; charset=utf-8' },
                             body: JSON.stringify({
                                 pin: pin,
                                 name: myNick,
@@ -2493,7 +2493,7 @@
                     await fetch(currentTargetBaseUrl + '/api/room/heartbeat', {
                         method: 'POST',
                         headers: {
-                            'Content-Type': 'application/json',
+                            'Content-Type': 'application/json; charset=utf-8',
                             'X-Room-Token': roomState.token || ''
                         },
                         body: JSON.stringify({
@@ -2512,7 +2512,7 @@
                         await fetch(getApiOrigin() + '/api/room/heartbeat', {
                             method: 'POST',
                             headers: {
-                                'Content-Type': 'application/json',
+                                'Content-Type': 'application/json; charset=utf-8',
                                 'X-Room-Token': hostToken,
                                 'X-Host-Token': hostToken
                             },
@@ -2605,7 +2605,7 @@
                     await fetch(getApiOrigin() + '/api/room/heartbeat', {
                         method: 'POST',
                         headers: {
-                            'Content-Type': 'application/json',
+                            'Content-Type': 'application/json; charset=utf-8',
                             'X-Host-Token': savedHostToken
                         },
                         body: JSON.stringify({
@@ -2659,7 +2659,7 @@
                 const hbRes = await fetch(baseUrl + '/api/room/heartbeat', {
                     method: 'POST',
                     headers: {
-                        'Content-Type': 'application/json',
+                        'Content-Type': 'application/json; charset=utf-8',
                         'X-Room-Token': roomState.token || ''
                     },
                     body: JSON.stringify({
@@ -3733,7 +3733,6 @@
     });
     scheduler.add('server', 6000, checkSelfServerStatus);
     scheduler.add('direct', 2500, autoConnectDirect);
-    scheduler.add('directDiag', 8000, refreshDirectNetworkDiagnostics);
     if (isTauriDesktop()) {
         setTimeout(() => { refreshDirectNetworkDiagnostics(); }, 1500);
     }

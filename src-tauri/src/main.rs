@@ -3537,7 +3537,7 @@ fn handle_http_request(mut req: tiny_http::Request, state: Arc<AppState>, port: 
             #[cfg(not(feature = "portable"))]
             if url == "/api/kvm/info" && method == Method::Get {
                 let body = kvm::public_info().map(|v| serde_json::to_string(&v).unwrap_or_default()).unwrap_or_else(|| "{}".into());
-                let _ = req.respond(with_cors!(Response::from_string(body).with_header(Header::from_bytes("Content-Type", "application/json").unwrap())));
+                let _ = req.respond(with_cors!(Response::from_string(body).with_header(Header::from_bytes("Content-Type", "application/json; charset=utf-8").unwrap())));
                 return;
             }
             if url == "/api/status" && method == Method::Get {
@@ -4055,7 +4055,15 @@ fn handle_http_request(mut req: tiny_http::Request, state: Arc<AppState>, port: 
             if let Some(asset) = WebAssets::get(asset_path) {
                 let mime = mime_guess::from_path(asset_path).first_or_octet_stream().to_string();
                 let mut resp = Response::from_data(asset.data.into_owned());
-                let content_type = format!("{}; charset=utf-8", mime);
+                let content_type = if mime.starts_with("text/")
+                    || mime == "application/javascript"
+                    || mime == "application/json"
+                    || mime == "image/svg+xml"
+                {
+                    format!("{}; charset=utf-8", mime)
+                } else {
+                    mime
+                };
                 resp.add_header(Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()).unwrap());
                 resp = with_cors!(resp);
                 let _ = req.respond(resp);
@@ -4525,6 +4533,10 @@ fn start_default_open_room(state: &Arc<AppState>) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(windows_firewall::REPAIR_FIREWALL_ARG) {
+        std::process::exit(windows_firewall::run_elevated_repair_cli());
+    }
     #[cfg(windows)]
     if !windows_runtime::ensure_available() { return; }
     let state = Arc::new(AppState {

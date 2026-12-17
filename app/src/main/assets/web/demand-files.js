@@ -127,7 +127,7 @@
                 try {
                     response = await request(active, '/api/offers', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json; charset=utf-8' },
                         body: JSON.stringify({ ownerKey: active.key, senderName: options.sender(), scope, files: buildMetadata(true) })
                     });
                 } catch (err) {
@@ -135,7 +135,7 @@
                     if (hasDirect && /\(400\)/.test(String(err?.message || ''))) {
                         response = await request(active, '/api/offers', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json; charset=utf-8' },
                             body: JSON.stringify({ ownerKey: active.key, senderName: options.sender(), scope, files: buildMetadata(false) })
                         });
                     } else {
