@@ -28,6 +28,8 @@ class LanServer(
     companion object {
         /** 房间控制类接口的请求体上限 (S4) */
         private const val CTRL_MAX_BYTES = 64 * 1024
+        /** 聊天消息接口请求体上限（允许粘贴大段日志或内联图片） */
+        private const val MESSAGE_MAX_BYTES = 16 * 1024 * 1024
         /** PIN 连续失败锁定阈值与锁定时长 (S8) */
         private const val PIN_MAX_FAILURES = 5
         private const val PIN_LOCK_MS = 60_000L
@@ -102,7 +104,7 @@ class LanServer(
         }
 
         // 统一鉴权：密码保护房间的敏感接口要求有效房间令牌 (与桌面端行为一致)
-        val isProtected = uri == "/api/files" || uri == "/api/files/clear" || uri == "/api/received_files"
+        val isProtected = uri == "/api/files" || uri == "/api/files/clear" || uri == "/api/files/remove" || uri == "/api/received_files"
                 || uri.startsWith("/api/download/") || uri.startsWith("/api/offers") || uri == "/api/events" || uri == "/api/upload" || uri.startsWith("/api/messages")
         if (isProtected && !isRequestAuthorized(session)) {
             return cors(newFixedLengthResponse(
@@ -113,8 +115,13 @@ class LanServer(
         }
 
         val response = try {
-            // 控制类接口的请求体上限，超限直接 413 (S4)
-            if (method == Method.POST && !uri.startsWith("/api/offers/transfer/") && session.headers["content-length"]?.toLongOrNull()?.let { it > CTRL_MAX_BYTES } == true) {
+            // 控制类接口的请求体上限，超限直接 413 (S4)；文件上传、按需传输流与聊天消息按各自上限放行
+            val maxPostBytes = when {
+                uri == "/api/upload" || uri.startsWith("/api/offers/transfer/") -> Long.MAX_VALUE
+                uri == "/api/messages" -> MESSAGE_MAX_BYTES.toLong()
+                else -> CTRL_MAX_BYTES.toLong()
+            }
+            if (method == Method.POST && session.headers["content-length"]?.toLongOrNull()?.let { it > maxPostBytes } == true) {
                 newFixedLengthResponse(
                     Response.Status.PAYLOAD_TOO_LARGE,
                     "application/json; charset=UTF-8",
@@ -611,6 +618,25 @@ class LanServer(
                     }
                 }
 
+                // 1.85 移除单个待发共享文件（仅限房主令牌或本机回环）
+                method == Method.POST && uri == "/api/files/remove" -> {
+                    if (RoomManager.currentRoom?.isActive == true && !isHostTokenRequest(session) && !isTrustedLoopback(session)) {
+                        newFixedLengthResponse(
+                            Response.Status.FORBIDDEN,
+                            "application/json; charset=UTF-8",
+                            "{\"success\":false,\"message\":\"无权移除共享文件：仅限房主操作\"}"
+                        )
+                    } else {
+                        val fileId = session.parameters["id"]?.firstOrNull()?.trim().orEmpty()
+                        if (fileId.isNotBlank()) {
+                            FileManager.removeFile(fileId)
+                            newFixedLengthResponse(Response.Status.OK, "application/json; charset=UTF-8", "{\"success\":true}")
+                        } else {
+                            newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json; charset=UTF-8", "{\"success\":false,\"message\":\"缺少文件 ID\"}")
+                        }
+                    }
+                }
+
                 // 2. 获取待下载文件列表
                 method == Method.GET && uri == "/api/files" -> {
                     val files = FileManager.getFiles()
@@ -858,12 +884,7 @@ class LanServer(
         return try {
             val length = session.headers["content-length"]?.toLongOrNull() ?: throw IllegalArgumentException("缺少文件流长度")
             val decrypted = ContentCrypto.decryptingStream(ContentCrypto.boundedInput(session.inputStream, length), key, roomId)
-            val sharedFile = FileManager.saveIncomingFile(context, originalName, decrypted)
-                ?: return newFixedLengthResponse(
-                    Response.Status.INTERNAL_ERROR,
-                    "application/json; charset=utf-8",
-                    "{\"success\":false,\"message\":\"保存文件失败\"}"
-                )
+            val sharedFile = FileManager.saveIncomingFileOrThrow(context, originalName, decrypted)
             val resObj = JSONObject().apply {
                 put("success", true)
                 put("fileId", sharedFile.id)
@@ -1059,7 +1080,7 @@ class LanServer(
     }
 
     private fun handleSendMessage(session: IHTTPSession): Response {
-        val postData = readUtf8PostBody(session)
+        val postData = readUtf8PostBody(session, MESSAGE_MAX_BYTES)
         var content = ""
         var senderName = "成员"
         var senderIp = ""

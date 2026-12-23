@@ -114,7 +114,7 @@ object RoomManager {
             com.landrop.utils.UdpDiscoveryManager.broadcastRoomClosed(oldRoomId)
         }
         onRoomStateChangedListener?.invoke(null)
-        SseHub.publish("room")
+        SseHub.publish("room", "{\"action\":\"closed\"}")
         onMembersChangedListener?.invoke(emptyList())
         SseHub.publish("members")
     }

@@ -224,4 +224,21 @@
     <string name="diagnostics_probe_hint">输入对端 IP 探测 9527（如 169.254.x.x）</string>
     <string name="diagnostics_probe_action">探测</string>
     <string name="diagnostics_copy">复制报告</string>
+    <string name="action_download">下载</string>
+    <string name="action_open">打开</string>
+    <string name="action_retry">重试</string>
+    <string name="chat_expand_text">展开全文</string>
+    <string name="chat_collapse_text">收起</string>
+    <string name="chat_copy_full">复制全文</string>
+    <string name="chat_search_toggle">搜索</string>
+    <string name="chat_search_hint">筛选消息或文件名…</string>
+    <string name="chat_scroll_bottom">回到底部</string>
+    <string name="files_tab_shared">待分享</string>
+    <string name="files_tab_received">已接收</string>
+    <string name="files_remote_header">房间文件 (%1$d)</string>
+    <string name="files_received_header">已接收文件 (%1$d)</string>
+    <string name="empty_remote_files">房间暂无共享文件\n点击右上角「发送文件」即可分享到房间</string>
+    <string name="empty_received_files">暂无已接收或已下载的文件</string>
+    <string name="toast_copied_chars">已复制（共 %1$d 字）</string>
+    <string name="toast_open_file_failed">未能找到可打开此文件的应用，文件已保存在 %1$s</string>
 </resources>

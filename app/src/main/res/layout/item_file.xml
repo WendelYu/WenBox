@@ -20,8 +20,8 @@
 
         <ImageView
             android:id="@+id/ivFileIcon"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:src="@android:drawable/ic_menu_agenda"
             app:tint="@color/primary"
             android:contentDescription="@string/cd_file_icon" />
@@ -31,14 +31,15 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="12dp"
+            android:layout_marginEnd="8dp"
             android:orientation="vertical">
 
             <TextView
                 android:id="@+id/tvFileName"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:ellipsize="middle"
-                android:singleLine="true"
+                android:ellipsize="end"
+                android:maxLines="2"
                 android:textColor="@color/text_primary"
                 android:textSize="14sp"
                 android:textStyle="bold"
@@ -46,21 +47,35 @@
 
             <TextView
                 android:id="@+id/tvFileSize"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp"
-                tools:text="4.2 MB" />
+                tools:text="4.2 MB · 房主分享" />
 
         </LinearLayout>
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnDownloadFile"
+            style="@style/Widget.WenBox.Button.Primary"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:minWidth="60dp"
+            android:minHeight="40dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/action_download"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
         <ImageButton
             android:id="@+id/btnRemoveFile"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:background="?selectableItemBackgroundBorderless"
-            android:padding="12dp"
+            android:padding="10dp"
             android:src="@android:drawable/ic_menu_close_clear_cancel"
             app:tint="@color/text_2"
             android:contentDescription="@string/cd_remove_file" />

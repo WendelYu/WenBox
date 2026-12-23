@@ -30,12 +30,15 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.widget.addTextChangedListener
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.tabs.TabLayout
 import com.landrop.MainActivity
 import com.landrop.R
@@ -53,7 +56,10 @@ import com.landrop.databinding.ItemIpAddressBinding
 import com.landrop.model.ChatMessage
 import com.landrop.model.DiscoveredRoom
 import com.landrop.service.TransferService
+import com.landrop.ui.DownloadStatus
+import com.landrop.ui.DownloadTaskState
 import com.landrop.ui.MainViewModel
+import com.landrop.ui.RoomFileItem
 import com.landrop.ui.RoomMode
 import com.landrop.ui.TransferViewModel
 import com.landrop.server.FileManager
@@ -97,10 +103,15 @@ class TransferFragment : Fragment() {
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     private var selectedRoomTab = 0
+    private var selectedHostFileSubTab = 0 // 0 = 待分享, 1 = 已接收
     private var connectionDetailsExpanded = false
     private var currentRoomMode = RoomMode.CLIENT
     private var joinedRoomMembers = mutableListOf<Pair<String, String>>()
     private var observerJob: Job? = null
+    private var chatSearchQuery: String = ""
+    private var lastRawMessages: List<ChatMessage> = emptyList()
+    private val expandedMessageIds = mutableSetOf<String>()
+    private var lastDownloadStateSignature: String = ""
 
     private val openDialogs = mutableListOf<Dialog>()
 
@@ -326,6 +337,8 @@ class TransferFragment : Fragment() {
 
             RoomMode.JOINED -> {
                 val room = state.joinedRoom ?: return
+                joinedRoomMembers.clear()
+                joinedRoomMembers.addAll(state.joinedMembers)
                 binding.tvRoomModeBadge.text = getString(R.string.room_badge_joined, room.roomName)
                 binding.tvRoomModeBadge.setTextColor(ContextCompat.getColor(ctx, R.color.chat_accent_purple))
                 binding.tvRoomModeBadge.backgroundTintList =
@@ -349,6 +362,15 @@ class TransferFragment : Fragment() {
         binding.llChatStatus.visibility = if (state.mode == RoomMode.CLIENT) View.GONE else View.VISIBLE
         binding.roomTabs.visibility = if (state.mode == RoomMode.CLIENT) View.GONE else View.VISIBLE
         binding.btnConnectionDetails.visibility = if (state.mode == RoomMode.HOST) View.VISIBLE else View.GONE
+        renderDownloadBanner(state.downloads)
+        refreshFileListUi()
+        val dlSig = state.downloads.joinToString("|") { "${it.key}:${it.status}" }
+        if (dlSig != lastDownloadStateSignature) {
+            lastDownloadStateSignature = dlSig
+            if (::chatAdapter.isInitialized && chatAdapter.itemCount > 0) {
+                chatAdapter.notifyItemRangeChanged(0, chatAdapter.itemCount)
+            }
+        }
         renderRoomTab()
         updateNicknameButtonDisplay()
     }
@@ -403,10 +425,28 @@ class TransferFragment : Fragment() {
             }
         }
 
-        // 初始化待发文件 RecyclerView
-        fileAdapter = FileAdapter(emptyList()) { file ->
-            FileManager.removeFile(file.id)
-        }
+        // 初始化文件列表 RecyclerView（兼容本机待分享、已接收以及加入房间的远端共享文件）
+        fileAdapter = FileAdapter(
+            initialFiles = emptyList(),
+            onDownloadClick = { item ->
+                val encodedId = java.net.URLEncoder.encode(item.id, "UTF-8").replace("+", "%20")
+                transferViewModel.downloadAttachment(
+                    resource = "/api/download/$encodedId",
+                    fileName = item.name,
+                    expectedSize = item.size,
+                    hostPortOverride = getTransferService()?.currentPort
+                )
+            },
+            onOpenClick = { item ->
+                val uri = item.uri
+                if (uri != null) {
+                    openDownloadedFile(uri, item.mimeType, item.name)
+                }
+            },
+            onRemoveClick = { item ->
+                FileManager.removeFile(item.id)
+            }
+        )
         binding.rvFiles.apply {
             layoutManager = LinearLayoutManager(ctx)
             adapter = fileAdapter
@@ -417,8 +457,29 @@ class TransferFragment : Fragment() {
         }
         refreshFileListUi()
 
+        binding.btnHostSharedTab.setOnClickListener {
+            selectedHostFileSubTab = 0
+            refreshFileListUi()
+        }
+        binding.btnHostReceivedTab.setOnClickListener {
+            selectedHostFileSubTab = 1
+            refreshFileListUi()
+        }
+        binding.btnRefreshFiles.setOnClickListener {
+            if (currentRoomMode == RoomMode.JOINED) {
+                transferViewModel.refreshRemoteFiles()
+                Toast.makeText(ctx, "已刷新房间文件列表", Toast.LENGTH_SHORT).show()
+            } else {
+                refreshFileListUi()
+            }
+        }
+
         binding.btnAddFiles.setOnClickListener {
-            selectFilesLauncher.launch("*/*")
+            if (currentRoomMode == RoomMode.JOINED) {
+                chatFilePickerLauncher.launch("*/*")
+            } else {
+                selectFilesLauncher.launch("*/*")
+            }
         }
 
         binding.btnClearFiles.setOnClickListener {
@@ -643,7 +704,7 @@ class TransferFragment : Fragment() {
                 pin = rPin,
                 hostDevice = devName,
                 hostIp = primaryIp,
-                hostPort = 9527
+                hostPort = service?.currentPort ?: 9527
             )
             transferViewModel.setHostMode(cfg)
             dialog.dismiss()
@@ -972,7 +1033,38 @@ class TransferFragment : Fragment() {
             layoutManager = LinearLayoutManager(requireContext()).apply { stackFromEnd = true }
             adapter = chatAdapter
             itemAnimator = null // Text selection and image holders must not flash on poll updates.
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                    updateScrollBottomButton()
+                }
+            })
         }
+
+        binding.btnScrollBottom.setOnClickListener {
+            if (chatAdapter.itemCount > 0) {
+                binding.rvMessages.smoothScrollToPosition(chatAdapter.itemCount - 1)
+            }
+            binding.btnScrollBottom.visibility = View.GONE
+        }
+
+        binding.btnToggleChatSearch.setOnClickListener {
+            val showing = binding.etChatSearch.visibility == View.VISIBLE
+            if (showing) {
+                binding.etChatSearch.setText("")
+                chatSearchQuery = ""
+                binding.etChatSearch.visibility = View.GONE
+            } else {
+                binding.etChatSearch.visibility = View.VISIBLE
+                binding.etChatSearch.requestFocus()
+            }
+            renderMessages(lastRawMessages)
+        }
+
+        binding.etChatSearch.addTextChangedListener { editable ->
+            chatSearchQuery = editable?.toString()?.trim().orEmpty()
+            renderMessages(lastRawMessages)
+        }
+
         binding.btnSendMessage.setOnClickListener {
             val draft = binding.etChatMessage.text.toString()
             if (draft.isBlank()) return@setOnClickListener
@@ -1018,14 +1110,36 @@ class TransferFragment : Fragment() {
         }
     }
 
+    private fun updateScrollBottomButton() {
+        val b = _binding ?: return
+        val manager = b.rvMessages.layoutManager as? LinearLayoutManager ?: return
+        val total = chatAdapter.itemCount
+        val away = total > 2 && manager.findLastVisibleItemPosition() < total - 2
+        b.btnScrollBottom.visibility = if (away) View.VISIBLE else View.GONE
+    }
+
     private fun renderMessages(incoming: List<ChatMessage>) {
-        val messages = if (currentRoomMode == RoomMode.HOST) transferViewModel.visibleHostMessages(incoming) else incoming
+        lastRawMessages = incoming
+        val visible = if (currentRoomMode == RoomMode.HOST) transferViewModel.visibleHostMessages(incoming) else incoming
+        val query = chatSearchQuery.lowercase(Locale.getDefault())
+        val messages = if (query.isEmpty()) visible else visible.filter {
+            it.content.lowercase(Locale.getDefault()).contains(query) ||
+                it.senderName.lowercase(Locale.getDefault()).contains(query)
+        }
         if (_binding == null || !::chatAdapter.isInitialized) return
         val manager = binding.rvMessages.layoutManager as? LinearLayoutManager
-        val follow = chatAdapter.itemCount == 0 || (manager?.findLastVisibleItemPosition() ?: -1) >= chatAdapter.itemCount - 3
+        val follow = query.isEmpty() && (chatAdapter.itemCount == 0 || (manager?.findLastVisibleItemPosition() ?: -1) >= chatAdapter.itemCount - 3)
         binding.tvEmptyChat.visibility = if (messages.isEmpty()) View.VISIBLE else View.GONE
+        binding.tvEmptyChat.text = if (query.isNotEmpty() && visible.isNotEmpty()) {
+            "未找到包含「$chatSearchQuery」的消息"
+        } else {
+            getString(R.string.chat_empty)
+        }
         chatAdapter.submitList(messages.toList()) {
-            if (_binding != null && follow && chatAdapter.itemCount > 0) binding.rvMessages.scrollToPosition(chatAdapter.itemCount - 1)
+            if (_binding != null && follow && chatAdapter.itemCount > 0) {
+                binding.rvMessages.scrollToPosition(chatAdapter.itemCount - 1)
+            }
+            updateScrollBottomButton()
         }
     }
 
@@ -1044,8 +1158,11 @@ class TransferFragment : Fragment() {
         itemBinding.ivMessageImage.setImageDrawable(null)
         itemBinding.tvMessageContent.setOnClickListener(null)
         itemBinding.cvMessageImage.setOnClickListener(null)
-        itemBinding.tvMessageContent.autoLinkMask = 0
-        itemBinding.tvMessageContent.movementMethod = null
+        itemBinding.llFileCard.visibility = View.GONE
+        itemBinding.llFileCard.setOnClickListener(null)
+        itemBinding.llLongTextFooter.visibility = View.GONE
+        itemBinding.tvMessageContent.maxLines = Int.MAX_VALUE
+        itemBinding.tvMessageContent.ellipsize = null
         val timeStr = timeFormat.format(Date(msg.timestamp))
 
         val cleanName = msg.senderName.replace(Regex("^[\\s\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), "").trim().ifBlank { "成员" }
@@ -1101,32 +1218,106 @@ class TransferFragment : Fragment() {
                 showImageLightboxDialog(resolvedUrl, access)
             }
         } else if (content.startsWith("[file:") && content.endsWith("]")) {
-            itemBinding.tvMessageContent.visibility = View.VISIBLE
+            itemBinding.tvMessageContent.visibility = View.GONE
             itemBinding.cvMessageImage.visibility = View.GONE
+            itemBinding.llFileCard.visibility = View.VISIBLE
             val inner = content.removePrefix("[file:").removeSuffix("]")
             val parts = inner.split("|")
             val fileName = parts.getOrNull(0) ?: "文件"
             val fileSize = parts.getOrNull(1) ?: ""
-            itemBinding.tvMessageContent.text = getString(R.string.chat_file_card, fileName, fileSize)
-            if (parts.size >= 3) {
-                val fileUrl = parts[2]
-                val finalUrl = runCatching { RoomResource.resolve(access.origin, fileUrl) }.getOrNull()
-                textToCopy = if (finalUrl == null) fileName else "$fileName - $finalUrl"
-                itemBinding.tvMessageContent.setOnClickListener {
-                    if (finalUrl == null) transferViewModel.toast(getString(R.string.attachment_invalid))
-                    else transferViewModel.downloadAttachment(finalUrl, fileName)
+            val fileUrl = parts.getOrNull(2).orEmpty()
+            val finalUrl = if (fileUrl.isNotBlank()) runCatching { RoomResource.resolve(access.origin, fileUrl) }.getOrNull() else null
+            textToCopy = if (finalUrl == null) fileName else "$fileName - $finalUrl"
+
+            itemBinding.tvFileCardName.text = fileName
+            val dlTask = if (fileUrl.isNotBlank()) transferViewModel.findDownloadByResource(fileUrl) else null
+            when (dlTask?.status) {
+                DownloadStatus.RUNNING -> {
+                    itemBinding.pbFileCardProgress.visibility = View.VISIBLE
+                    if (dlTask.totalBytes > 0) {
+                        itemBinding.pbFileCardProgress.isIndeterminate = false
+                        itemBinding.pbFileCardProgress.progress = ((dlTask.loadedBytes * 100) / dlTask.totalBytes).toInt().coerceIn(0, 100)
+                        itemBinding.tvFileCardMeta.text = "下载中 ${itemBinding.pbFileCardProgress.progress}% · ${FileAdapter.formatFileSize(dlTask.loadedBytes)} / ${FileAdapter.formatFileSize(dlTask.totalBytes)}"
+                    } else {
+                        itemBinding.pbFileCardProgress.isIndeterminate = true
+                        itemBinding.tvFileCardMeta.text = "正在下载 ${FileAdapter.formatFileSize(dlTask.loadedBytes)}…"
+                    }
+                    itemBinding.btnFileCardAction.text = getString(R.string.dialog_cancel)
+                    itemBinding.btnFileCardAction.setOnClickListener {
+                        transferViewModel.cancelDownload(dlTask.key)
+                    }
                 }
+                DownloadStatus.COMPLETE -> {
+                    itemBinding.pbFileCardProgress.visibility = View.GONE
+                    itemBinding.tvFileCardMeta.text = "已保存 · ${dlTask.savedLocation.ifBlank { fileSize }}"
+                    itemBinding.btnFileCardAction.text = getString(R.string.action_open)
+                    itemBinding.btnFileCardAction.setOnClickListener {
+                        val uri = dlTask.savedUri
+                        if (uri != null) openDownloadedFile(uri, dlTask.savedMimeType, dlTask.savedName)
+                        else if (finalUrl != null) transferViewModel.downloadAttachment(finalUrl, fileName, hostPortOverride = getTransferService()?.currentPort)
+                    }
+                }
+                DownloadStatus.FAILED -> {
+                    itemBinding.pbFileCardProgress.visibility = View.GONE
+                    itemBinding.tvFileCardMeta.text = "下载失败：${dlTask.errorMessage}"
+                    itemBinding.btnFileCardAction.text = getString(R.string.action_retry)
+                    itemBinding.btnFileCardAction.setOnClickListener {
+                        if (finalUrl == null) transferViewModel.toast(getString(R.string.attachment_invalid))
+                        else transferViewModel.downloadAttachment(finalUrl, fileName, hostPortOverride = getTransferService()?.currentPort)
+                    }
+                }
+                null -> {
+                    itemBinding.pbFileCardProgress.visibility = View.GONE
+                    itemBinding.tvFileCardMeta.text = if (fileSize.isNotBlank()) "$fileSize · 点击下载到手机" else "局域网文件 · 点击下载到手机"
+                    itemBinding.btnFileCardAction.text = getString(R.string.action_download)
+                    itemBinding.btnFileCardAction.setOnClickListener {
+                        if (finalUrl == null) transferViewModel.toast(getString(R.string.attachment_invalid))
+                        else transferViewModel.downloadAttachment(finalUrl, fileName, hostPortOverride = getTransferService()?.currentPort)
+                    }
+                }
+            }
+            itemBinding.llFileCard.setOnClickListener {
+                itemBinding.btnFileCardAction.performClick()
             }
         } else {
             itemBinding.tvMessageContent.visibility = View.VISIBLE
             itemBinding.cvMessageImage.visibility = View.GONE
             itemBinding.tvMessageContent.text = content
-            itemBinding.tvMessageContent.autoLinkMask = android.text.util.Linkify.WEB_URLS
-            itemBinding.tvMessageContent.movementMethod = android.text.method.LinkMovementMethod.getInstance()
+            itemBinding.tvMessageContent.setTextIsSelectable(true)
+
+            val lineCount = content.count { it == '\n' } + 1
+            val isLongText = content.length > 260 || lineCount > 8
+            if (isLongText) {
+                val expanded = expandedMessageIds.contains(msg.id)
+                itemBinding.llLongTextFooter.visibility = View.VISIBLE
+                itemBinding.tvLongTextMeta.text = "共 $lineCount 行 · ${content.length} 字"
+                if (expanded) {
+                    itemBinding.tvMessageContent.maxLines = Int.MAX_VALUE
+                    itemBinding.tvMessageContent.ellipsize = null
+                    itemBinding.btnToggleExpand.text = getString(R.string.chat_collapse_text)
+                } else {
+                    itemBinding.tvMessageContent.maxLines = 8
+                    itemBinding.tvMessageContent.ellipsize = android.text.TextUtils.TruncateAt.END
+                    itemBinding.btnToggleExpand.text = getString(R.string.chat_expand_text)
+                }
+                itemBinding.btnToggleExpand.setOnClickListener {
+                    if (expandedMessageIds.contains(msg.id)) expandedMessageIds.remove(msg.id)
+                    else expandedMessageIds.add(msg.id)
+                    val idx = chatAdapter.currentList.indexOfFirst { it.id == msg.id }
+                    if (idx >= 0) chatAdapter.notifyItemChanged(idx)
+                }
+                itemBinding.btnCopyBottom.setOnClickListener {
+                    copyToClipboard(textToCopy)
+                }
+            }
         }
 
         itemBinding.btnCopyMessage.setOnClickListener {
             copyToClipboard(textToCopy)
+        }
+        itemBinding.llMessageContainer.setOnLongClickListener {
+            copyToClipboard(textToCopy)
+            true
         }
 
         return imageJob
@@ -1590,23 +1781,170 @@ class TransferFragment : Fragment() {
     private fun copyToClipboard(text: String) {
         val ctx = context ?: return
         val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("WenBox URL", text)
+        val clip = ClipData.newPlainText("WenBox", text)
         clipboard.setPrimaryClip(clip)
-        Toast.makeText(ctx, getString(R.string.toast_copied, text), Toast.LENGTH_SHORT).show()
+        val preview = text.trim().replace("\n", " ")
+        val feedback = if (preview.length > 26) {
+            getString(R.string.toast_copied_chars, text.length)
+        } else {
+            getString(R.string.toast_copied, preview)
+        }
+        Toast.makeText(ctx, feedback, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openDownloadedFile(uri: Uri, mimeType: String, fileName: String) {
+        val ctx = context ?: return
+        try {
+            val contentUri = if (uri.scheme == "file") {
+                val file = File(uri.path.orEmpty())
+                FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            } else {
+                uri
+            }
+            val resolvedMime = mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                ?: ctx.contentResolver.getType(contentUri)
+                ?: "*/*"
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, resolvedMime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(viewIntent, "打开 $fileName"))
+        } catch (_: Exception) {
+            Toast.makeText(ctx, getString(R.string.toast_open_file_failed, "Downloads/WenBox/$fileName"), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun renderDownloadBanner(downloads: List<DownloadTaskState>) {
+        val b = _binding ?: return
+        val active = downloads.firstOrNull { it.status == DownloadStatus.RUNNING } ?: downloads.firstOrNull()
+        if (active == null) {
+            b.cardDownloadBanner.visibility = View.GONE
+            return
+        }
+        b.cardDownloadBanner.visibility = View.VISIBLE
+        when (active.status) {
+            DownloadStatus.RUNNING -> {
+                b.tvDownloadTitle.text = "正在下载：${active.fileName}"
+                b.pbDownloadProgress.visibility = View.VISIBLE
+                if (active.totalBytes > 0L) {
+                    val pct = ((active.loadedBytes * 100L) / active.totalBytes).toInt().coerceIn(0, 100)
+                    b.pbDownloadProgress.isIndeterminate = false
+                    b.pbDownloadProgress.progress = pct
+                    b.tvDownloadStatus.text = "$pct% · ${FileAdapter.formatFileSize(active.loadedBytes)} / ${FileAdapter.formatFileSize(active.totalBytes)}"
+                } else {
+                    b.pbDownloadProgress.isIndeterminate = true
+                    b.tvDownloadStatus.text = "已接收 ${FileAdapter.formatFileSize(active.loadedBytes)}…"
+                }
+                b.btnDownloadPrimaryAction.text = getString(R.string.dialog_cancel)
+                b.btnDownloadPrimaryAction.setOnClickListener { transferViewModel.cancelDownload(active.key) }
+            }
+            DownloadStatus.COMPLETE -> {
+                b.tvDownloadTitle.text = "下载完成：${active.savedName.ifBlank { active.fileName }}"
+                b.pbDownloadProgress.visibility = View.GONE
+                b.tvDownloadStatus.text = "已保存至 ${active.savedLocation}（${FileAdapter.formatFileSize(active.totalBytes)}）"
+                b.btnDownloadPrimaryAction.text = getString(R.string.action_open)
+                b.btnDownloadPrimaryAction.setOnClickListener {
+                    active.savedUri?.let { openDownloadedFile(it, active.savedMimeType, active.savedName.ifBlank { active.fileName }) }
+                }
+            }
+            DownloadStatus.FAILED -> {
+                b.tvDownloadTitle.text = "下载失败：${active.fileName}"
+                b.pbDownloadProgress.visibility = View.GONE
+                b.tvDownloadStatus.text = active.errorMessage
+                b.btnDownloadPrimaryAction.text = getString(R.string.action_retry)
+                b.btnDownloadPrimaryAction.setOnClickListener {
+                    transferViewModel.retryDownload(active.key, getTransferService()?.currentPort)
+                }
+            }
+        }
+        b.btnDownloadDismiss.setOnClickListener {
+            transferViewModel.dismissDownload(active.key)
+        }
     }
 
     private fun refreshFileListUi() {
-        if (_binding == null) return
-        val list = FileManager.getFiles()
-        fileAdapter.updateList(list)
+        val b = _binding ?: return
+        val ctx = context ?: return
 
-        binding.tvFileListHeader.text = "待发送文件 (${list.size})"
-        if (list.isEmpty()) {
-            binding.tvEmptyHint.visibility = View.VISIBLE
-            binding.btnClearFiles.visibility = View.GONE
+        if (currentRoomMode == RoomMode.JOINED) {
+            val remote = transferViewModel.state.value.remoteFiles
+            val items = remote.map { f ->
+                val sub = when {
+                    f.onDemand && !f.online -> "${f.ownerName.ifBlank { "成员" }} · 发送方离线"
+                    f.onDemand -> "${f.ownerName.ifBlank { "成员" }} · 按需下载"
+                    else -> "房主分享"
+                }
+                RoomFileItem(
+                    id = f.id,
+                    name = f.name,
+                    size = f.size,
+                    subtitle = sub,
+                    canDownload = true,
+                    downloadEnabled = !f.onDemand || f.online,
+                    mimeType = f.mimeType
+                )
+            }
+            fileAdapter.updateList(items)
+            b.tvFileListHeader.text = getString(R.string.files_remote_header, items.size)
+            b.llHostFileTabs.visibility = View.GONE
+            b.btnRefreshFiles.visibility = View.VISIBLE
+            b.btnClearFiles.visibility = View.GONE
+            b.btnAddFiles.text = getString(R.string.chat_send_file)
+            b.tvEmptyHint.text = getString(R.string.empty_remote_files)
+            b.tvEmptyHint.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+            return
+        }
+
+        b.llHostFileTabs.visibility = View.VISIBLE
+        b.btnRefreshFiles.visibility = View.GONE
+        b.btnAddFiles.text = getString(R.string.add_files)
+
+        val sharedList = FileManager.getFiles()
+        val receivedList = FileManager.getReceivedFiles()
+        b.btnHostSharedTab.text = "${getString(R.string.files_tab_shared)} (${sharedList.size})"
+        b.btnHostReceivedTab.text = "${getString(R.string.files_tab_received)} (${receivedList.size})"
+
+        val activeColor = ContextCompat.getColor(ctx, R.color.primary_fg)
+        val normalColor = ContextCompat.getColor(ctx, R.color.text_2)
+        b.btnHostSharedTab.setTextColor(if (selectedHostFileSubTab == 0) activeColor else normalColor)
+        b.btnHostReceivedTab.setTextColor(if (selectedHostFileSubTab == 1) activeColor else normalColor)
+
+        if (selectedHostFileSubTab == 0) {
+            val items = sharedList.map { sf ->
+                RoomFileItem(
+                    id = sf.id,
+                    name = sf.name,
+                    size = sf.size,
+                    subtitle = "本机分享",
+                    canOpen = true,
+                    canRemove = true,
+                    uri = sf.uri,
+                    mimeType = sf.mimeType
+                )
+            }
+            fileAdapter.updateList(items)
+            b.tvFileListHeader.text = getString(R.string.file_list_header, items.size)
+            b.btnClearFiles.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
+            b.tvEmptyHint.text = getString(R.string.label_n_2)
+            b.tvEmptyHint.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         } else {
-            binding.tvEmptyHint.visibility = View.GONE
-            binding.btnClearFiles.visibility = View.VISIBLE
+            val items = receivedList.map { sf ->
+                RoomFileItem(
+                    id = sf.id,
+                    name = sf.name,
+                    size = sf.size,
+                    subtitle = "Downloads/WenBox",
+                    canOpen = true,
+                    canRemove = true,
+                    uri = sf.uri,
+                    mimeType = sf.mimeType
+                )
+            }
+            fileAdapter.updateList(items)
+            b.tvFileListHeader.text = getString(R.string.files_received_header, items.size)
+            b.btnClearFiles.visibility = View.GONE
+            b.tvEmptyHint.text = getString(R.string.empty_received_files)
+            b.tvEmptyHint.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         }
     }
 

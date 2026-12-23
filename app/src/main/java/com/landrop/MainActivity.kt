@@ -84,7 +84,7 @@ class MainActivity : AppCompatActivity() {
                     pin = "",
                     hostDevice = devName,
                     hostIp = primaryIp,
-                    hostPort = 9527,
+                    hostPort = svc.currentPort,
                     autoCreated = true
                 )
             }

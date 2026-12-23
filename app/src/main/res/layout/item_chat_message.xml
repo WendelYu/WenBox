@@ -6,12 +6,12 @@
     android:id="@+id/llMessageContainer"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="8dp"
+    android:layout_marginBottom="10dp"
     android:background="@drawable/bg_chat_item"
-    android:padding="10dp"
+    android:padding="12dp"
     android:orientation="vertical">
 
-    <!-- 顶部消息头：发送者、IP、时间戳与复制按钮 -->
+    <!-- 顶部消息头：发送者、时间戳与显眼一键复制按钮 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -24,34 +24,48 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
             android:textColor="@color/chat_accent_blue"
             android:textSize="12sp"
             android:textStyle="bold"
-            tools:text="（我）📱 本机 (192.168.1.100)" />
+            tools:text="（我）本机 (192.168.1.100)" />
 
         <TextView
             android:id="@+id/tvMessageTime"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:textColor="@color/chat_text_subtle"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:fontFamily="monospace"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="6dp"
             tools:text="14:32:05" />
 
-        <ImageView
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnCopyMessage"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:padding="14dp"
-            android:src="@drawable/ic_copy"
-            app:tint="@color/chat_text_muted"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:minWidth="0dp"
+            android:minHeight="34dp"
+            android:paddingHorizontal="10dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="@string/action_copy"
+            android:textColor="@color/primary_fg"
+            android:textSize="12sp"
+            app:backgroundTint="@color/primary_soft"
+            app:cornerRadius="8dp"
+            app:icon="@drawable/ic_copy"
+            app:iconGravity="textStart"
+            app:iconPadding="4dp"
+            app:iconSize="13dp"
+            app:iconTint="@color/primary_fg"
             android:contentDescription="@string/cd_copy_content" />
 
     </LinearLayout>
 
-    <!-- 消息主体文本 (等宽字体，支持保留缩进和排版) -->
+    <!-- 消息主体文本 (支持划词选择与长文本折叠) -->
     <TextView
         android:id="@+id/tvMessageContent"
         android:layout_width="match_parent"
@@ -59,10 +73,148 @@
         android:textColor="@color/chat_text_main"
         android:textColorLink="@color/chat_accent_blue"
         android:textSize="14sp"
-        android:lineSpacingExtra="3dp"
+        android:lineSpacingExtra="4dp"
         android:fontFamily="sans"
         android:textIsSelectable="true"
         tools:text="这是来自设备发送的文本或代码" />
+
+    <!-- 长文本底部操作条：展开/收起 + 底部一键复制，无需翻回顶部 -->
+    <LinearLayout
+        android:id="@+id/llLongTextFooter"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:paddingTop="8dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/bg_badge"
+        android:paddingHorizontal="10dp"
+        android:paddingBottom="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvLongTextMeta"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/text_2"
+            android:textSize="12sp"
+            tools:text="共 28 行 · 1,420 字" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnToggleExpand"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:minWidth="0dp"
+            android:minHeight="34dp"
+            android:paddingHorizontal="8dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="@string/chat_expand_text"
+            android:textColor="@color/primary_fg"
+            android:textSize="12sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCopyBottom"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="4dp"
+            android:minWidth="0dp"
+            android:minHeight="34dp"
+            android:paddingHorizontal="10dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="@string/chat_copy_full"
+            android:textColor="@color/primary_fg"
+            android:textSize="12sp"
+            app:backgroundTint="@color/primary_soft"
+            app:cornerRadius="8dp"
+            app:icon="@drawable/ic_copy"
+            app:iconGravity="textStart"
+            app:iconPadding="4dp"
+            app:iconSize="13dp"
+            app:iconTint="@color/primary_fg" />
+    </LinearLayout>
+
+    <!-- 独立文件传输卡片：与可选文本分离，单击即稳定触发下载/打开/重试 -->
+    <LinearLayout
+        android:id="@+id/llFileCard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:background="@drawable/bg_badge"
+        android:orientation="vertical"
+        android:padding="10dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageView
+                android:id="@+id/ivFileCardIcon"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:src="@android:drawable/ic_menu_agenda"
+                app:tint="@color/primary_fg"
+                android:contentDescription="@string/cd_file_icon" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="10dp"
+                android:layout_marginEnd="8dp"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvFileCardName"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:textColor="@color/text_1"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    tools:text="现场配置文档.pdf" />
+
+                <TextView
+                    android:id="@+id/tvFileCardMeta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:textColor="@color/text_2"
+                    android:textSize="12sp"
+                    tools:text="4.2 MB · 点击下载到手机" />
+            </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnFileCardAction"
+                style="@style/Widget.WenBox.Button.Primary"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:minWidth="64dp"
+                android:minHeight="40dp"
+                android:paddingHorizontal="12dp"
+                android:text="@string/action_download"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/pbFileCardProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="6dp"
+            android:layout_marginTop="8dp"
+            android:max="100"
+            android:visibility="gone" />
+    </LinearLayout>
 
     <!-- 图片缩略图预览卡片 -->
     <androidx.cardview.widget.CardView

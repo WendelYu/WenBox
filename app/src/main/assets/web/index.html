@@ -164,26 +164,43 @@
                     </div>
                     <div id="roomViewMembersList" class="mt-3 flex-col gap-2"></div>
                 </div></main><main id="view-room" class="primary-view" aria-label="快传" hidden><section class="card quick-transfer-empty only-client"><h2>快传会话</h2><p>加入或创建房间后，在这里发送消息、图片和文件。</p><button type="button" class="btn btn--primary" data-view="view-rooms">打开房间</button></section><div class="segmented room-mobile-tabs only-in-room" aria-label="房间内容"><button type="button" data-room-page="chat" class="active" aria-pressed="true">聊天</button><button type="button" data-room-page="files" aria-pressed="false">文件</button></div><div class="room-workspace only-in-room"><section id="chatActiveContent" class="card chat-card">
-                <div class="conversation-heading"><div><svg class="icon icon--sm" aria-hidden="true"><use href="#i-message-square"></use></svg><h2>会话</h2></div><span>消息 · 截图 · 文件</span></div>
-
-
-
-
-
-
-
-
-
-                <div id="webChatMessages" role="log" aria-label="房间消息" class="chat-message-list">
-                    <div id="webEmptyChat" class="empty-state conversation-empty">
-                        <div class="connection-illustration" aria-hidden="true">
-                            <div class="illustration-device"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg></div>
-                            <div class="illustration-link"><span></span><svg class="icon icon--sm" aria-hidden="true"><use href="#i-link"></use></svg><span></span></div>
-                            <div class="illustration-device illustration-device--peer"><svg class="icon" aria-hidden="true"><use href="#i-smartphone"></use></svg></div>
+                <div class="conversation-heading">
+                    <div class="conversation-heading-title"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-message-square"></use></svg><h2>会话</h2><span id="chatMessageCount" class="chat-count-pill" hidden>0</span></div>
+                    <div class="chat-heading-tools">
+                        <div class="chat-filter-pills" role="group" aria-label="筛选消息类型">
+                            <button type="button" class="chat-filter-pill active" data-chat-filter="all" aria-pressed="true">全部</button>
+                            <button type="button" class="chat-filter-pill" data-chat-filter="text" aria-pressed="false">文本</button>
+                            <button type="button" class="chat-filter-pill" data-chat-filter="file" aria-pressed="false">文件</button>
+                            <button type="button" class="chat-filter-pill" data-chat-filter="image" aria-pressed="false">图片</button>
                         </div>
-                        <p>连接就绪，开始协作</p>
-                        <div class="empty-capabilities"><span><svg class="icon icon--sm" aria-hidden="true"><use href="#i-image"></use></svg>原图传输</span><span><svg class="icon icon--sm" aria-hidden="true"><use href="#i-file"></use></svg>文件不限格式</span></div>
+                        <label class="chat-search-box" aria-label="筛选会话消息">
+                            <svg class="icon icon--sm" aria-hidden="true"><use href="#i-search"></use></svg>
+                            <input id="webChatSearchInput" type="search" placeholder="筛选消息…" autocomplete="off">
+                            <button id="webChatSearchClear" type="button" class="chat-search-clear" hidden aria-label="清空筛选">×</button>
+                        </label>
                     </div>
+                </div>
+
+                <div class="chat-feed-wrap">
+                    <div id="webChatMessages" role="log" aria-label="房间消息" class="chat-message-list">
+                        <div id="webEmptyChat" class="empty-state conversation-empty">
+                            <div class="connection-illustration" aria-hidden="true">
+                                <div class="illustration-device"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg></div>
+                                <div class="illustration-link"><span></span><svg class="icon icon--sm" aria-hidden="true"><use href="#i-link"></use></svg><span></span></div>
+                                <div class="illustration-device illustration-device--peer"><svg class="icon" aria-hidden="true"><use href="#i-smartphone"></use></svg></div>
+                            </div>
+                            <p>连接就绪，开始协作</p>
+                            <div class="empty-capabilities"><span><svg class="icon icon--sm" aria-hidden="true"><use href="#i-image"></use></svg>原图传输</span><span><svg class="icon icon--sm" aria-hidden="true"><use href="#i-file"></use></svg>文件不限格式</span><span><svg class="icon icon--sm" aria-hidden="true"><use href="#i-copy"></use></svg>长文一键复制</span></div>
+                        </div>
+                    </div>
+                    <div id="webChatFilterEmpty" class="chat-filter-empty" hidden>
+                        <span>没有匹配的消息</span>
+                        <button id="btnResetChatFilter" type="button" class="btn btn--ghost btn--sm">重置筛选</button>
+                    </div>
+                    <button id="chatScrollBottomBtn" type="button" class="chat-scroll-bottom" hidden aria-label="回到底部">
+                        <svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                        <span id="chatScrollBottomLabel">回到底部</span>
+                    </button>
                 </div>
 
 
@@ -212,6 +229,7 @@
                             <input type="file" id="chatFileInput" hidden>
                         </div>
                         <div class="chat-toolbar-right">
+                            <span id="chatDraftCounter" class="chat-draft-counter" hidden></span>
                             <span class="chat-input-shortcut-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift + Enter</kbd> 换行</span>
                             <button id="webBtnSendMessage" class="btn btn--primary" title="发送消息 (Enter)" type="button">
                                 <svg viewbox="0 0 24 24" width="14" height="14" fill="currentColor">
@@ -435,8 +453,9 @@
                 <div class="section-header">
                     <div class="section-title">
                         <h2>JSON 格式化与校验</h2>
-                        <span class="subtitle">美化、压缩与语法检查</span>
+                        <span class="subtitle">美化、压缩、键排序与语法检查</span>
                     </div>
+                    <span id="webJsonStatus" class="json-status-pill" aria-live="polite"></span>
                 </div>
 
                 <div class="json-editor-wrapper">
@@ -449,6 +468,7 @@
                         <button id="webBtnFormatJson2" class="btn btn--primary btn--sm" type="button">2 空格美化</button>
                         <button id="webBtnFormatJson4" class="btn btn--secondary btn--sm" type="button">4 空格美化</button>
                         <button id="webBtnMinifyJson" class="btn btn--secondary btn--sm" type="button">压缩</button>
+                        <button id="webBtnSortJson" class="btn btn--secondary btn--sm" type="button">键排序</button>
                     </div>
                     <div class="json-actions-secondary">
                         <button id="webBtnLoadSampleJson" class="btn btn--ghost btn--sm" type="button">示例</button>
@@ -464,7 +484,10 @@
                         <h2>多进制实时互转</h2>
                         <span class="subtitle">任一行输入，其余进制即时联动</span>
                     </div>
-                    <button id="webBtnClearConverter" class="btn btn--secondary btn--sm" type="button">清空</button>
+                    <div class="row gap-2">
+                        <span id="webConverterMeta" class="converter-meta" hidden></span>
+                        <button id="webBtnClearConverter" class="btn btn--secondary btn--sm" type="button">清空</button>
+                    </div>
                 </div>
 
                 <div class="converter-rows">
@@ -476,7 +499,7 @@
 
                     <div class="converter-row">
                         <label class="box-tag tag-dec" for="webDec">10 进制</label>
-                        <input type="number" id="webDec" class="converter-input" placeholder="6719">
+                        <input type="text" inputmode="numeric" id="webDec" class="converter-input" placeholder="6719">
                         <button class="btn btn--ghost btn--sm converter-copy" data-target="webDec" type="button">复制</button>
                     </div>
 

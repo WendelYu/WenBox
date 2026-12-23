@@ -5,6 +5,13 @@ const path = require('node:path');
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self' http: https:; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'";
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
+function isLongStreamApiPath(pathname) {
+    return pathname === '/api/events'
+        || pathname.startsWith('/api/download/')
+        || pathname === '/api/upload'
+        || pathname.startsWith('/api/offers/transfer/');
+}
+
 // Give the renderer an HTTP origin. file:// produces Origin:null, which LAN hosts correctly reject.
 async function startDesktopServer({ root = path.join(__dirname, 'app/src/main/assets/web'), backendPort = 9527 } = {}) {
     const webRoot = await fs.realpath(root);
@@ -38,7 +45,7 @@ async function startDesktopServer({ root = path.join(__dirname, 'app/src/main/as
             upstreamRequests.add(upstream);
             upstream.on('close', () => upstreamRequests.delete(upstream));
             upstream.on('error', () => { if (!res.headersSent) fail(503, '本机传输服务未运行，请启动 WenBox Tauri，或手动加入其他设备的房间'); else res.destroy(); });
-            upstream.setTimeout(30000, () => upstream.destroy());
+            if (!isLongStreamApiPath(pathname)) upstream.setTimeout(30000, () => upstream.destroy());
             res.on('close', () => { if (!res.writableFinished) upstream.destroy(); });
             req.on('aborted', () => upstream.destroy()); req.pipe(upstream);
             return;
@@ -56,4 +63,4 @@ async function startDesktopServer({ root = path.join(__dirname, 'app/src/main/as
     origin = `http://127.0.0.1:${server.address().port}`;
     return { origin, close: () => new Promise(resolve => { for (const req of upstreamRequests) req.destroy(); server.close(resolve); server.closeAllConnections(); }) };
 }
-module.exports = { startDesktopServer };
+module.exports = { startDesktopServer, isLongStreamApiPath };

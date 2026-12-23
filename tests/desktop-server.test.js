@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { startDesktopServer } = require('../desktop-server');
+const { startDesktopServer, isLongStreamApiPath } = require('../desktop-server');
 
 async function withServers(run) {
     const received = [];
@@ -54,3 +54,12 @@ test('desktop remains usable for tools when local transfer service is offline', 
     assert.match(response.body.toString(), /本机传输服务未运行/);
     assert.equal((await request(app.origin, '/')).status, 200);
 }));
+test('desktop proxy exempts SSE and large file transfer endpoints from 30s control timeout', () => {
+    assert.equal(isLongStreamApiPath('/api/events'), true);
+    assert.equal(isLongStreamApiPath('/api/download/offer-123'), true);
+    assert.equal(isLongStreamApiPath('/api/upload'), true);
+    assert.equal(isLongStreamApiPath('/api/offers/transfer/req-1/sec-2'), true);
+    assert.equal(isLongStreamApiPath('/api/status'), false);
+    assert.equal(isLongStreamApiPath('/api/messages'), false);
+    assert.equal(isLongStreamApiPath('/api/files'), false);
+});

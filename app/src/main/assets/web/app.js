@@ -539,12 +539,19 @@
         throw new Error("加密文件缺少结束校验");
     }
 
-    async function fetchEncryptedFile(url, headers = {}, image = false, onProgress = null, writable = null) {
+    async function fetchEncryptedFile(url, headers = {}, image = false, onProgress = null, writable = null, signal = null) {
         const requestHeaders = { ...headers, 'X-WenBox-Encryption': 'v1' };
         const response = isTauriDesktop()
-            ? await fetchWithTimeout(url, { headers: requestHeaders, image }, 120000, 0)
-            : await window.fetch(url, { headers: requestHeaders });
-        if (!response.ok) throw new Error(`下载失败（HTTP ${response.status}）`);
+            ? await fetchWithTimeout(url, { headers: requestHeaders, image, signal }, 120000, 0)
+            : await window.fetch(url, { headers: requestHeaders, signal });
+        if (!response.ok) {
+            let reason = `下载失败（HTTP ${response.status}）`;
+            try {
+                const payload = await response.clone().json();
+                if (payload?.message) reason = `${payload.message}（HTTP ${response.status}）`;
+            } catch (_) {}
+            throw new Error(reason);
+        }
         const mimeType = (response.headers.get('content-type') || '').split(';')[0].trim();
         if ((response.headers.get('x-wenbox-encryption') || '').toLowerCase() !== 'v1') {
             if (!response.body || (!onProgress && !writable)) {
@@ -579,28 +586,30 @@
         return decryptFileResponse(response, mimeType, onProgress, writable);
     }
 
-    async function downloadEncryptedFile(url, fileName, headers = {}, onProgress = null, fileHandle = null) {
+    async function downloadEncryptedFile(url, fileName, headers = {}, onProgress = null, fileHandle = null, signal = null) {
         if (fileHandle && typeof fileHandle.createWritable === 'function') {
             const writable = await fileHandle.createWritable();
             try {
-                const writtenSize = await fetchEncryptedFile(url, headers, false, onProgress, writable);
+                const writtenSize = await fetchEncryptedFile(url, headers, false, onProgress, writable, signal);
                 await writable.close();
-                return { size: writtenSize, streamed: true };
+                return { size: writtenSize, streamed: true, blobUrl: null };
             } catch (error) {
                 try { await writable.abort(); } catch (_) {}
                 throw error;
             }
         }
-        const blob = await fetchEncryptedFile(url, headers, false, onProgress);
+        const blob = await fetchEncryptedFile(url, headers, false, onProgress, null, signal);
         const objectUrl = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = objectUrl;
         link.download = fileName || 'download';
+        link.rel = 'noopener';
         document.body.appendChild(link);
         link.click();
         link.remove();
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
-        return { size: blob.size, streamed: false };
+        // 保留 objectUrl 给下载记录里的「保存文件」直链按钮使用，避免移动端浏览器因异步点击过期拦截下载；
+        // 统一在记录被清理或页面卸载时释放。
+        return { size: blob.size, streamed: false, blobUrl: objectUrl };
     }
 
     async function resolveChatImageSource(url) {
@@ -2871,6 +2880,17 @@
             button.textContent = active ? `下载中 · ${active}` : list.querySelector('[data-state="failed"]') ? '下载记录 · 有失败' : list.querySelector('[data-state="complete"]') ? '下载记录 · 已完成' : '下载记录';
         }
     }
+    function revokeReceiptBlob(row) {
+        if (row && row._blobUrl) {
+            try { URL.revokeObjectURL(row._blobUrl); } catch (_) {}
+            row._blobUrl = null;
+        }
+    }
+    window.addEventListener('beforeunload', () => {
+        const list = document.getElementById('downloadActivityList');
+        if (list) [...list.children].forEach(revokeReceiptBlob);
+    });
+
     function beginDownloadReceipt(name, options = {}) {
         const panel = document.getElementById('downloadActivity');
         const list = document.getElementById('downloadActivityList');
@@ -2908,9 +2928,33 @@
         status.textContent = '正在建立传输连接…';
 
         row.append(header, bar, status);
+        let runningActions = null;
+        if (typeof options.onCancel === 'function') {
+            runningActions = document.createElement('div');
+            runningActions.className = 'row row--wrap gap-2 download-running-actions';
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'btn btn--ghost btn--sm';
+            cancelBtn.textContent = '取消下载';
+            cancelBtn.addEventListener('click', () => options.onCancel());
+            runningActions.append(cancelBtn);
+            row.append(runningActions);
+        }
         list.prepend(row);
         refreshDownloadSummary();
-        for (const old of [...list.children].slice(10)) if (old.dataset.state !== 'running') old.remove();
+        for (const old of [...list.children].slice(10)) {
+            if (old.dataset.state !== 'running') {
+                revokeReceiptBlob(old);
+                old.remove();
+            }
+        }
+
+        const clearRunningActions = () => {
+            if (runningActions) {
+                runningActions.remove();
+                runningActions = null;
+            }
+        };
 
         const summaryStatsText = (finalBytes) => {
             const bytes = finalBytes || lastLoaded || lastTotal;
@@ -2959,6 +3003,7 @@
             },
             async complete(path, finalBytes = 0) {
                 if (typeof path !== 'string' || !path.trim()) throw Error('保存结果未确认，请检查下载目录');
+                clearRunningActions();
                 row.dataset.state = 'complete';
                 delete row.dataset.percent;
                 bar.value = 1;
@@ -2978,38 +3023,69 @@
                 const copy = document.createElement('button'); copy.className = 'btn btn--secondary btn--sm'; copy.textContent = '复制路径'; copy.type = 'button'; copy.addEventListener('click', () => copyWithFeedback(path, '保存路径已复制'));
                 actions.append(open, copy); row.append(actions); refreshDownloadSummary(); showToast(`下载完成：${name}`);
             },
-            handedOff(finalBytes = 0, retryHandler = null) {
+            handedOff(finalBytes = 0, retryHandler = null, blobUrl = null) {
+                clearRunningActions();
                 row.dataset.state = 'complete';
                 delete row.dataset.percent;
                 bar.value = 1;
                 phase.textContent = '已完成';
                 const stats = summaryStatsText(finalBytes);
-                status.textContent = stats ? `已保存至浏览器下载 · ${stats}` : '已保存至浏览器下载';
+                status.textContent = stats ? `已准备完成 · ${stats}` : '已保存至浏览器下载';
                 const location = document.createElement('div');
                 location.className = 'download-path';
-                location.textContent = '可在浏览器下载列表中查看并打开所在目录';
+                location.textContent = blobUrl
+                    ? '若手机浏览器未自动弹出保存，请直接点击下方「保存文件」'
+                    : '可在浏览器下载列表中查看并打开所在目录';
                 row.append(location);
-                if (typeof retryHandler === 'function') {
+                if (blobUrl) row._blobUrl = blobUrl;
+                if (blobUrl || typeof retryHandler === 'function') {
                     const actions = document.createElement('div'); actions.className = 'row row--wrap gap-2';
-                    const retryBtn = document.createElement('button'); retryBtn.className = 'btn btn--secondary btn--sm'; retryBtn.textContent = '重新下载'; retryBtn.type = 'button';
-                    retryBtn.addEventListener('click', () => retryHandler());
-                    actions.append(retryBtn); row.append(actions);
+                    if (blobUrl) {
+                        const directSave = document.createElement('a');
+                        directSave.className = 'btn btn--primary btn--sm';
+                        directSave.href = blobUrl;
+                        directSave.download = name || 'download';
+                        directSave.rel = 'noopener';
+                        directSave.textContent = '保存文件';
+                        actions.append(directSave);
+                    }
+                    if (typeof retryHandler === 'function') {
+                        const retryBtn = document.createElement('button'); retryBtn.className = 'btn btn--secondary btn--sm'; retryBtn.textContent = '重新下载'; retryBtn.type = 'button';
+                        retryBtn.addEventListener('click', () => retryHandler());
+                        actions.append(retryBtn);
+                    }
+                    row.append(actions);
                 }
                 refreshDownloadSummary();
                 showToast(`下载完成：${name}`);
             },
-            fail(error) {
-                row.dataset.state = 'failed';
+            fail(error, retryHandler = null) {
+                clearRunningActions();
+                const isAbort = error?.name === 'AbortError';
+                row.dataset.state = isAbort ? 'cancelled' : 'failed';
                 delete row.dataset.percent;
-                bar.value = 1;
-                phase.textContent = '失败';
+                bar.value = isAbort ? 0 : 1;
+                phase.textContent = isAbort ? '已取消' : '失败';
                 refreshDownloadSummary();
                 const detail = String(error?.message || error);
-                status.textContent = /(?:410|过期|不存在)/.test(detail) ? '文件已过期，请让发送方重新分享。' : /(?:offline|断开|离线|连接|fetch)/i.test(detail) ? '连接已中断，请确认发送方在线后重试。' : '下载失败，请稍后重试。';
-                const details = document.createElement('details'); details.className = 'download-error-details';
-                const summary = document.createElement('summary'); summary.textContent = '错误详情';
-                const content = document.createElement('pre'); content.textContent = detail;
-                details.append(summary, content); row.append(details);
+                if (isAbort) {
+                    status.textContent = '已手动取消下载';
+                } else {
+                    status.textContent = /(?:410|过期|不存在)/.test(detail) ? '文件已过期，请让发送方重新分享。' : /(?:offline|断开|离线|连接|fetch)/i.test(detail) ? '连接已中断，请确认发送方在线后重试。' : '下载失败，请稍后重试。';
+                }
+                if (typeof retryHandler === 'function') {
+                    const actions = document.createElement('div'); actions.className = 'row row--wrap gap-2';
+                    const retryBtn = document.createElement('button'); retryBtn.className = 'btn btn--secondary btn--sm'; retryBtn.textContent = '重试下载'; retryBtn.type = 'button';
+                    retryBtn.addEventListener('click', () => retryHandler());
+                    actions.append(retryBtn);
+                    row.append(actions);
+                }
+                if (!isAbort) {
+                    const details = document.createElement('details'); details.className = 'download-error-details';
+                    const summary = document.createElement('summary'); summary.textContent = '错误详情';
+                    const content = document.createElement('pre'); content.textContent = detail;
+                    details.append(summary, content); row.append(details);
+                }
             }
         };
     }
@@ -3090,19 +3166,30 @@
         }
 
         const dlUrl = downloadBase + `/api/download/${encodeURIComponent(fileId)}${tokenQuery}`;
-        const receipt = beginDownloadReceipt(fileName, { expectedSize });
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const retryDownload = () => window.downloadRemoteFile(fileId, fileName, context);
+        const receipt = beginDownloadReceipt(fileName, {
+            expectedSize,
+            onCancel: controller ? () => controller.abort() : null
+        });
         try {
+            const dlHeaders = token ? { 'X-Room-Token': token, ...(roomState.mode === 'host' ? { 'X-Host-Token': token } : {}) } : {};
             const downloaded = await downloadEncryptedFile(
                 dlUrl,
                 fileName,
-                token ? { 'X-Room-Token': token } : {},
+                dlHeaders,
                 (loaded, total) => receipt.progress(loaded, total),
-                fileHandle
+                fileHandle,
+                controller?.signal || null
             );
-            receipt.handedOff(downloaded?.size || expectedSize, () => window.downloadRemoteFile(fileId, fileName, context));
+            receipt.handedOff(downloaded?.size || expectedSize, retryDownload, downloaded?.blobUrl || null);
         } catch (e) {
-            receipt.fail(e);
-            showToast('下载失败，请确认发送方在线。', `下载失败：${e.message || e}`);
+            receipt.fail(e, retryDownload);
+            if (e?.name !== 'AbortError') {
+                showToast('下载失败，请在下载记录中查看详情。', `下载失败：${e.message || e}`);
+            } else {
+                showToast('已取消下载');
+            }
         }
     };
 
@@ -3224,7 +3311,7 @@
                         </div>
                     </div>
                     <div class="file-row-actions">
-                        <button data-action="download-file" data-value="${escapeHtml(file.id)}" data-name="${escapeHtml(file.name)}" class="btn btn--secondary btn--sm" title="保存文件副本">
+                        <button ${file.onDemand && !file.online ? 'disabled' : ''} data-action="download-file" data-value="${escapeHtml(file.id)}" data-name="${escapeHtml(file.name)}" class="btn btn--secondary btn--sm" title="保存文件副本">
                             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
                             </svg>
@@ -3245,7 +3332,11 @@
             if (fileId.startsWith('offer-')) { await demandFiles.remove(fileId); } else if (invoke) {
                 await invoke('remove_share_file', { id: fileId });
             } else {
-                await fetch(getApiOrigin() + `/api/files/remove?id=${encodeURIComponent(fileId)}`, { method: 'POST', headers: authHeaders() });
+                const res = await fetch(getApiOrigin() + `/api/files/remove?id=${encodeURIComponent(fileId)}`, { method: 'POST', headers: authHeaders() });
+                if (!res.ok) {
+                    const body = await res.json().catch(() => ({}));
+                    throw new Error(body.message || `HTTP ${res.status}`);
+                }
             }
             showToast('已移除该分享文件');
             if (roomState.mode === 'host') loadLocalSharedFiles(); else loadFiles();
@@ -3764,9 +3855,146 @@
     const btnCloseChatImageModal = document.getElementById('btnCloseChatImageModal');
     const chatModalDownloadBtn = document.getElementById('chatModalDownloadBtn');
     const chatModalCopyBtn = document.getElementById('chatModalCopyBtn');
+    const webChatSearchInput = document.getElementById('webChatSearchInput');
+    const webChatSearchClear = document.getElementById('webChatSearchClear');
+    const webChatFilterEmpty = document.getElementById('webChatFilterEmpty');
+    const btnResetChatFilter = document.getElementById('btnResetChatFilter');
+    const chatMessageCount = document.getElementById('chatMessageCount');
+    const chatScrollBottomBtn = document.getElementById('chatScrollBottomBtn');
+    const chatScrollBottomLabel = document.getElementById('chatScrollBottomLabel');
+    const chatDraftCounter = document.getElementById('chatDraftCounter');
 
     let lastKnownMessageTimestamp = 0;
     const knownMessageIds = new Set();
+    let chatFilterKind = 'all';
+    let chatSearchQuery = '';
+    let unreadBelowCount = 0;
+
+    function matchesChatFilter(item) {
+        if (!item) return true;
+        if (chatFilterKind !== 'all' && item.dataset.msgKind !== chatFilterKind) return false;
+        if (chatSearchQuery && !(item._searchText || '').includes(chatSearchQuery)) return false;
+        return true;
+    }
+
+    function applyChatFilters() {
+        if (!webChatMessages) return;
+        const items = webChatMessages.querySelectorAll('.chat-item');
+        let visible = 0;
+        items.forEach(item => {
+            const match = matchesChatFilter(item);
+            item.hidden = !match;
+            if (match) visible++;
+        });
+        const total = items.length;
+        const filtering = chatFilterKind !== 'all' || !!chatSearchQuery;
+        if (chatMessageCount) {
+            chatMessageCount.hidden = total === 0;
+            chatMessageCount.textContent = filtering ? `${visible}/${total}` : String(total);
+        }
+        if (webEmptyChat) webEmptyChat.hidden = total > 0;
+        if (webChatFilterEmpty) webChatFilterEmpty.hidden = !(total > 0 && visible === 0);
+        if (webChatSearchClear) webChatSearchClear.hidden = !chatSearchQuery;
+    }
+
+    function resetChatFilters() {
+        chatFilterKind = 'all';
+        chatSearchQuery = '';
+        if (webChatSearchInput) webChatSearchInput.value = '';
+        document.querySelectorAll('[data-chat-filter]').forEach(btn => {
+            const active = btn.dataset.chatFilter === 'all';
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+        });
+        applyChatFilters();
+    }
+
+    function updateScrollBottomUi() {
+        if (!webChatMessages || !chatScrollBottomBtn) return;
+        const dist = webChatMessages.scrollHeight - webChatMessages.scrollTop - webChatMessages.clientHeight;
+        if (dist < 100) {
+            unreadBelowCount = 0;
+            chatScrollBottomBtn.hidden = true;
+            return;
+        }
+        chatScrollBottomBtn.hidden = false;
+        if (chatScrollBottomLabel) {
+            chatScrollBottomLabel.textContent = unreadBelowCount > 0 ? `${unreadBelowCount} 条新消息` : '回到底部';
+        }
+    }
+
+    function syncChatComposerUi() {
+        if (!webChatMessageInput) return;
+        const maxH = window.innerWidth <= 639 ? 132 : 180;
+        const minH = window.innerWidth <= 639 ? 54 : 58;
+        webChatMessageInput.style.height = 'auto';
+        const nextH = Math.max(minH, Math.min(webChatMessageInput.scrollHeight, maxH));
+        webChatMessageInput.style.height = `${nextH}px`;
+        if (chatDraftCounter) {
+            const val = webChatMessageInput.value;
+            if (!val) {
+                chatDraftCounter.hidden = true;
+            } else {
+                const lines = val.split('\n').length;
+                chatDraftCounter.hidden = false;
+                chatDraftCounter.textContent = lines > 1 ? `${lines} 行 · ${val.length} 字` : `${val.length} 字`;
+            }
+        }
+    }
+
+    document.querySelectorAll('[data-chat-filter]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            chatFilterKind = btn.dataset.chatFilter || 'all';
+            document.querySelectorAll('[data-chat-filter]').forEach(other => {
+                const active = other === btn;
+                other.classList.toggle('active', active);
+                other.setAttribute('aria-pressed', String(active));
+            });
+            applyChatFilters();
+        });
+    });
+
+    if (webChatSearchInput) {
+        webChatSearchInput.addEventListener('input', () => {
+            chatSearchQuery = webChatSearchInput.value.trim().toLowerCase();
+            applyChatFilters();
+        });
+        webChatSearchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && webChatSearchInput.value) {
+                e.preventDefault();
+                webChatSearchInput.value = '';
+                chatSearchQuery = '';
+                applyChatFilters();
+            }
+        });
+    }
+    webChatSearchClear?.addEventListener('click', () => {
+        if (webChatSearchInput) {
+            webChatSearchInput.value = '';
+            webChatSearchInput.focus();
+        }
+        chatSearchQuery = '';
+        applyChatFilters();
+    });
+    btnResetChatFilter?.addEventListener('click', resetChatFilters);
+    webChatMessages?.addEventListener('scroll', updateScrollBottomUi, { passive: true });
+    chatScrollBottomBtn?.addEventListener('click', () => {
+        if (!webChatMessages) return;
+        unreadBelowCount = 0;
+        webChatMessages.scrollTo({ top: webChatMessages.scrollHeight, behavior: 'smooth' });
+        updateScrollBottomUi();
+    });
+    webChatMessages?.addEventListener('click', (e) => {
+        const inlineCode = e.target.closest('.chat-inline-code');
+        if (!inlineCode) return;
+        if (String(window.getSelection?.() || '').trim()) return;
+        const text = inlineCode.textContent || '';
+        if (!text) return;
+        copyWithFeedback(text, '已复制行内代码');
+        inlineCode.classList.add('is-copied');
+        clearTimeout(inlineCode._copyTimer);
+        inlineCode._copyTimer = setTimeout(() => inlineCode.classList.remove('is-copied'), 900);
+    });
 
     async function resetChatRoomHistory({ keepCursor = false } = {}) {
         if (webChatMessages) {
@@ -3777,7 +4005,17 @@
             }
         }
         outbox.clear();
-        if (!keepCursor) { knownMessageIds.clear(); lastKnownMessageTimestamp = 0; chatHasSynced = false; }
+        unreadBelowCount = 0;
+        if (!keepCursor) {
+            knownMessageIds.clear();
+            lastKnownMessageTimestamp = 0;
+            chatHasSynced = false;
+            resetChatFilters();
+        } else {
+            applyChatFilters();
+        }
+        updateScrollBottomUi();
+        syncChatComposerUi();
     }
 
     const chatIdentity = window.WenBoxUI.createChatIdentity(localStorage, sessionStorage);
@@ -3885,27 +4123,34 @@
             else updateRemoteConnection('ready');
             chatHasSynced = true;
 
-            const nearBottom = !webChatMessages || webChatMessages.scrollHeight - webChatMessages.scrollTop - webChatMessages.clientHeight < 80;
+            const nearBottom = !webChatMessages || webChatMessages.scrollHeight - webChatMessages.scrollTop - webChatMessages.clientHeight < 100;
             const firstLoad = knownMessageIds.size === 0;
             const batch = document.createDocumentFragment();
-            let hasNew = false;
+            let newCount = 0;
             messages.forEach(msg => {
                 if (!knownMessageIds.has(msg.id)) {
                     knownMessageIds.add(msg.id);
                     outbox.reconcile(msg, roomRevision)?.element?.remove();
                     renderChatMessage(msg, batch);
-                    hasNew = true;
+                    newCount++;
                     if (msg.timestamp > lastKnownMessageTimestamp) {
                         lastKnownMessageTimestamp = msg.timestamp;
                     }
                 }
             });
 
-            if (hasNew && webChatMessages) {
+            if (newCount > 0 && webChatMessages) {
                 webChatMessages.appendChild(batch);
                 while (webChatMessages.querySelectorAll('.chat-item').length > 500) webChatMessages.querySelector('.chat-item').remove();
                 while (knownMessageIds.size > 1000) knownMessageIds.delete(knownMessageIds.values().next().value);
-                if (firstLoad || nearBottom) webChatMessages.scrollTop = webChatMessages.scrollHeight;
+                applyChatFilters();
+                if (firstLoad || nearBottom) {
+                    webChatMessages.scrollTop = webChatMessages.scrollHeight;
+                    unreadBelowCount = 0;
+                } else {
+                    unreadBelowCount += newCount;
+                }
+                updateScrollBottomUi();
             }
         } catch (e) {
             if (revision === roomRevision && roomState.mode === 'joined') {
@@ -4045,6 +4290,8 @@
         contentWrap.className = 'chat-item_content';
 
         const content = msg.content || '';
+        item._rawContent = content;
+        item._searchText = `${cleanSender} ${content}`.toLowerCase();
 
         // 1. 判断是否为图片消息
         const rawImagePayload = (content.startsWith('[image:') && content.endsWith(']'))
@@ -4056,6 +4303,8 @@
         const isImage = imageAllowed && (content.startsWith('[image:') && content.endsWith(']'))
             || content.startsWith('data:image/')
             || (isSafeChatImageUrl(content) && /^https?:\/\/[^\s]+\.(png|jpe?g|gif|webp|bmp|svg)(\?[^\s]*)?$/i.test(content));
+        const isFileCard = !isImage && content.startsWith('[file:') && content.endsWith(']');
+        item.dataset.msgKind = isImage ? 'image' : (isFileCard ? 'file' : 'text');
 
         if (isImage) {
             const attachmentContext = captureAttachmentContext();
@@ -4186,8 +4435,8 @@
             // HTML 转义
             processed = escapeHtml(processed);
 
-            // 行内代码识别 `code`
-            processed = processed.replace(/`([^`\n]+)`/g, '<code class="chat-inline-code">$1</code>');
+            // 行内代码识别 `code`（点击即可快速复制）
+            processed = processed.replace(/`([^`\n]+)`/g, '<code class="chat-inline-code" title="点击复制">$1</code>');
 
             // URL 超链接自动识别
             // referrerpolicy="no-referrer"：房间令牌可能出现在 /api/ 链接里，
@@ -4207,19 +4456,61 @@
 
             preEl.innerHTML = processed;
             contentWrap.appendChild(preEl);
+
+            // 长文本自动折叠并提供底部展开/收起 + 独立「复制全文」操作栏，
+            // 配合侧边吸顶复制按钮，无论在顶部、中部还是底部都无需滚动即可一键复制。
+            const lineCount = content.split('\n').length;
+            const charCount = content.length;
+            if (lineCount >= 9 || charCount >= 380) {
+                item.classList.add('is-long-text');
+                contentWrap.classList.add('is-long-text', 'is-collapsed');
+
+                const longFooter = document.createElement('div');
+                longFooter.className = 'chat-long-footer';
+
+                const meta = document.createElement('span');
+                meta.className = 'chat-long-meta';
+                meta.textContent = `${lineCount} 行 · ${charCount} 字`;
+
+                const footerActions = document.createElement('div');
+                footerActions.className = 'chat-long-actions';
+
+                const expandBtn = document.createElement('button');
+                expandBtn.type = 'button';
+                expandBtn.className = 'chat-long-btn chat-expand-btn';
+                expandBtn.textContent = '展开全文';
+                expandBtn.setAttribute('aria-expanded', 'false');
+                expandBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const collapsed = contentWrap.classList.toggle('is-collapsed');
+                    expandBtn.textContent = collapsed ? '展开全文' : '收起';
+                    expandBtn.setAttribute('aria-expanded', String(!collapsed));
+                });
+
+                const bottomCopyBtn = document.createElement('button');
+                bottomCopyBtn.type = 'button';
+                bottomCopyBtn.className = 'chat-long-btn chat-copy-full-btn';
+                bottomCopyBtn.title = '复制整条消息';
+                bottomCopyBtn.setAttribute('aria-label', '复制全文');
+                bottomCopyBtn.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>复制全文</span>';
+                bottomCopyBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    window.copyChatMessage(content, bottomCopyBtn);
+                });
+
+                footerActions.append(expandBtn, bottomCopyBtn);
+                longFooter.append(meta, footerActions);
+                contentWrap.appendChild(longFooter);
+            }
         }
 
-        // 右侧极简 SVG 悬停复制按钮 (fagedongxi.com 标志性设计)
+        // 吸顶快捷复制胶囊（紧贴消息顶部，滚动长消息时始终跟随可见）
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
         copyBtn.className = 'copy-btn';
         copyBtn.title = isImage ? '复制图片' : '复制消息内容';
         copyBtn.setAttribute('aria-label', copyBtn.title);
-        copyBtn.innerHTML = `
-            <svg viewBox="0 0 24 24" width="17" height="17">
-                <path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z" fill="currentColor"></path>
-            </svg>
-        `;
+        copyBtn.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>${isImage ? '复制图片' : '复制'}</span>`;
         copyBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             if (isImage) { copyImage(contentWrap.querySelector('img').src, copyBtn); }
@@ -4230,7 +4521,9 @@
         item.appendChild(userHeader);
         item.appendChild(messageRow);
         if (ownershipButton) item.appendChild(ownershipButton);
+        item.hidden = !matchesChatFilter(item);
         target.appendChild(item);
+        if (target === webChatMessages) applyChatFilters();
         return item;
     }
 
@@ -4251,7 +4544,7 @@
         }
 
         if (await copyWithFeedback(copyText, '消息已复制')) {
-            markCopied(btn, '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>');
+            markCopied(btn, '<svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><span>已复制</span>');
         }
     };
 
@@ -4360,7 +4653,7 @@
             const sent = await sendChatMessageDirect(draft);
             if (sent && webChatMessageInput.value === draft) {
                 webChatMessageInput.value = '';
-                webChatMessageInput.style.height = 'auto';
+                syncChatComposerUi();
             }
         } finally {
             isSendingChat = false;
@@ -4451,7 +4744,7 @@
             })();
             if (getTauriInvoke()) await png;
             else await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
-            showToast('图片已复制到系统剪贴板'); if (button) markCopied(button, '已复制');
+            showToast('图片已复制到系统剪贴板'); if (button) markCopied(button, '<svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><span>已复制</span>');
         } catch (error) { showToast(`复制图片失败：${error.message || error}`); }
     }
     if (chatModalCopyBtn) chatModalCopyBtn.addEventListener('click', () => copyImage(chatModalImage.src));
@@ -4495,6 +4788,10 @@
                 else image.saveOriginal?.();
             });
         } else {
+            const chatItem = !editable ? target.closest('.chat-item') : null;
+            if (chatItem && typeof chatItem._rawContent === 'string' && chatItem._rawContent) {
+                action('复制整条消息', () => window.copyChatMessage(chatItem._rawContent));
+            }
             action('复制', () => copyWithFeedback(selected), !!selected);
             if (editable && !input.readOnly && !input.disabled) {
                 action('剪切', async () => { await copyText(selected); input.focus(); input.setRangeText('', start, end, 'end'); input.dispatchEvent(new Event('input', { bubbles: true })); }, !!selected);
@@ -4516,7 +4813,17 @@
             }
             action('全选', () => {
                 if (editable) { input.focus(); input.select(); }
-                else { const range = document.createRange(); range.selectNodeContents(target.closest('.chat-item, .toast-message, pre') || target); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); }
+                else {
+                    const selectTarget = chatItem?.querySelector('.chat-text, .chat-file-name')
+                        || target.closest('.toast-message, pre')
+                        || chatItem
+                        || target;
+                    const range = document.createRange();
+                    range.selectNodeContents(selectTarget);
+                    const selection = window.getSelection();
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                }
             });
         }
         (target.closest('dialog[open]') || document.body).appendChild(contextMenu);
@@ -4574,6 +4881,7 @@
 
     // 输入框按键监听：Enter 发送，Shift+Enter 换行
     if (webChatMessageInput) {
+        webChatMessageInput.addEventListener('input', syncChatComposerUi);
         webChatMessageInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
                 if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -4718,6 +5026,41 @@
   "status": "ready"
 }`;
 
+    const webBtnSortJson = document.getElementById('webBtnSortJson');
+    const webJsonStatus = document.getElementById('webJsonStatus');
+
+    function sortJsonKeysDeep(value) {
+        if (Array.isArray(value)) return value.map(sortJsonKeysDeep);
+        if (value && typeof value === 'object') {
+            return Object.keys(value).sort((a, b) => a.localeCompare(b)).reduce((acc, key) => {
+                acc[key] = sortJsonKeysDeep(value[key]);
+                return acc;
+            }, {});
+        }
+        return value;
+    }
+
+    function updateJsonStatus() {
+        if (!webJsonStatus || !webJsonInput) return;
+        const raw = webJsonInput.value;
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            webJsonStatus.textContent = '空内容';
+            webJsonStatus.dataset.state = 'idle';
+            return;
+        }
+        const lines = raw.split('\n').length;
+        try {
+            JSON.parse(trimmed);
+            webJsonStatus.textContent = `有效 JSON · ${lines} 行 · ${raw.length} 字符`;
+            webJsonStatus.dataset.state = 'valid';
+            if (webJsonError) webJsonError.hidden = true;
+        } catch (_) {
+            webJsonStatus.textContent = `语法待修正 · ${lines} 行`;
+            webJsonStatus.dataset.state = 'invalid';
+        }
+    }
+
     function formatJson(indent) {
         if (!webJsonInput) return;
         const text = webJsonInput.value.trim();
@@ -4727,12 +5070,14 @@
             const obj = JSON.parse(text);
             webJsonInput.value = JSON.stringify(obj, null, indent);
             if (webJsonError) webJsonError.hidden = true;
+            updateJsonStatus();
             showToast('格式化成功');
         } catch (e) {
             if (webJsonError) {
                 webJsonError.hidden = false;
-                webJsonError.textContent = ` JSON 格式错误: ${e.message}`;
+                webJsonError.textContent = `JSON 格式错误: ${e.message}`;
             }
+            updateJsonStatus();
         }
     }
 
@@ -4745,29 +5090,53 @@
             const obj = JSON.parse(text);
             webJsonInput.value = JSON.stringify(obj);
             if (webJsonError) webJsonError.hidden = true;
+            updateJsonStatus();
             showToast('已精简为单行');
         } catch (e) {
             if (webJsonError) {
                 webJsonError.hidden = false;
-                webJsonError.textContent = ` JSON 格式错误: ${e.message}`;
+                webJsonError.textContent = `JSON 格式错误: ${e.message}`;
             }
+            updateJsonStatus();
+        }
+    }
+
+    function sortJsonKeys() {
+        if (!webJsonInput) return;
+        const text = webJsonInput.value.trim();
+        if (!text) return;
+        try {
+            const obj = JSON.parse(text);
+            webJsonInput.value = JSON.stringify(sortJsonKeysDeep(obj), null, 2);
+            if (webJsonError) webJsonError.hidden = true;
+            updateJsonStatus();
+            showToast('已按键名排序');
+        } catch (e) {
+            if (webJsonError) {
+                webJsonError.hidden = false;
+                webJsonError.textContent = `JSON 格式错误: ${e.message}`;
+            }
+            updateJsonStatus();
         }
     }
 
     if (webBtnFormatJson2) webBtnFormatJson2.addEventListener('click', () => formatJson(2));
     if (webBtnFormatJson4) webBtnFormatJson4.addEventListener('click', () => formatJson(4));
     if (webBtnMinifyJson) webBtnMinifyJson.addEventListener('click', minifyJson);
+    if (webBtnSortJson) webBtnSortJson.addEventListener('click', sortJsonKeys);
+    if (webJsonInput) webJsonInput.addEventListener('input', updateJsonStatus);
     if (webBtnLoadSampleJson) {
         webBtnLoadSampleJson.addEventListener('click', () => {
             if (webJsonInput) webJsonInput.value = SAMPLE_JSON;
             if (webJsonError) webJsonError.hidden = true;
+            updateJsonStatus();
             showToast('已载入示例 JSON');
         });
     }
     if (webBtnCopyJson) {
-        webBtnCopyJson.addEventListener('click', () => {
-            if (webJsonInput && webJsonInput.value) {
-                copyWithFeedback(webJsonInput.value, '已复制 JSON 内容');
+        webBtnCopyJson.addEventListener('click', async () => {
+            if (webJsonInput && webJsonInput.value && await copyWithFeedback(webJsonInput.value, '已复制 JSON 内容')) {
+                markCopied(webBtnCopyJson, '已复制');
             }
         });
     }
@@ -4775,12 +5144,14 @@
         webBtnClearJson.addEventListener('click', () => {
             if (webJsonInput) webJsonInput.value = '';
             if (webJsonError) webJsonError.hidden = true;
+            updateJsonStatus();
         });
     }
 
     if (webJsonInput && !webJsonInput.value) {
         webJsonInput.value = SAMPLE_JSON;
     }
+    updateJsonStatus();
 
 
     // ---------------- 模块四：网页端多进制实时互转 ----------------
@@ -4790,6 +5161,7 @@
     const webOct = document.getElementById('webOct');
     const webAscii = document.getElementById('webAscii');
     const webBtnClearConverter = document.getElementById('webBtnClearConverter');
+    const webConverterMeta = document.getElementById('webConverterMeta');
 
     let isConverterUpdating = false;
 
@@ -4827,6 +5199,13 @@
                 }
                 webAscii.value = asciiStr;
             }
+            if (webConverterMeta) {
+                const absNum = num < 0n ? -num : num;
+                const bitLen = absNum === 0n ? 1 : absNum.toString(2).length;
+                const byteLen = Math.max(1, Math.ceil(bitLen / 8));
+                webConverterMeta.hidden = false;
+                webConverterMeta.textContent = `${bitLen} bits · ${byteLen} 字节`;
+            }
         } catch (e) {
             // ignore
         }
@@ -4840,6 +5219,7 @@
         if (skipField !== 'bin' && webBin) webBin.value = '';
         if (skipField !== 'oct' && webOct) webOct.value = '';
         if (skipField !== 'ascii' && webAscii) webAscii.value = '';
+        if (webConverterMeta && !skipField) webConverterMeta.hidden = true;
         isConverterUpdating = false;
     }
 
@@ -4913,12 +5293,14 @@
         });
     }
 
-    document.querySelectorAll('.btn-copy-mini').forEach(btn => {
-        btn.addEventListener('click', () => {
+    document.querySelectorAll('.converter-copy, .btn-copy-mini').forEach(btn => {
+        btn.addEventListener('click', async () => {
             const targetId = btn.getAttribute('data-target');
             const targetInput = document.getElementById(targetId);
             if (targetInput && targetInput.value) {
-                copyWithFeedback(targetInput.value, '已复制内容');
+                if (await copyWithFeedback(targetInput.value, '已复制内容')) {
+                    markCopied(btn, '已复制');
+                }
             }
         });
     });
@@ -5197,9 +5579,26 @@
         if (webCronMeaning) webCronMeaning.textContent = explainCronExpression(cron);
         const times = predictNextTimes(cron, 5);
         if (webCronNextTimes) {
-            webCronNextTimes.innerHTML = times.map((t, idx) => `<div>${idx + 1}.  ${t}</div>`).join('');
+            webCronNextTimes.innerHTML = times.map((t, idx) => {
+                const copyable = /^\d{4}-\d{2}-\d{2}\s/.test(t);
+                return copyable
+                    ? `<button type="button" class="cron-next-item" data-cron-time="${escapeHtml(t)}" title="点击复制触发时间"><span>${idx + 1}. ${escapeHtml(t)}</span><small>复制</small></button>`
+                    : `<div>${idx + 1}. ${escapeHtml(t)}</div>`;
+            }).join('');
         }
     }
+    webCronNextTimes?.addEventListener('click', async (e) => {
+        const item = e.target.closest('.cron-next-item');
+        if (!item?.dataset.cronTime) return;
+        if (await copyWithFeedback(item.dataset.cronTime, '触发时间已复制')) {
+            const hint = item.querySelector('small');
+            if (hint) {
+                hint.textContent = '已复制';
+                clearTimeout(item._copyTimer);
+                item._copyTimer = setTimeout(() => { hint.textContent = '复制'; }, 1200);
+            }
+        }
+    });
 
     if (webCronPresetSelect) {
         webCronPresetSelect.addEventListener('change', (e) => {
@@ -5219,9 +5618,9 @@
     }
 
     if (webBtnCopyCron) {
-        webBtnCopyCron.addEventListener('click', () => {
-            if (webCronInput) {
-                copyWithFeedback(webCronInput.value, 'Cron 表达式已复制');
+        webBtnCopyCron.addEventListener('click', async () => {
+            if (webCronInput && await copyWithFeedback(webCronInput.value, 'Cron 表达式已复制')) {
+                markCopied(webBtnCopyCron, '已复制');
             }
         });
     }

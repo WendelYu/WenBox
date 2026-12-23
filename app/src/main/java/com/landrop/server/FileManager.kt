@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import com.landrop.model.SharedFile
 import java.io.File
 import java.io.FileOutputStream
@@ -123,76 +124,117 @@ object FileManager {
         } catch (error: Exception) { target.delete(); throw error }
     }
 
-    fun saveIncomingFile(context: Context, originalName: String, inputStream: InputStream): SharedFile? {
-        val fileName = SafeFileName.sanitize(originalName)
-        return try {
-            val id = UUID.randomUUID().toString()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // Android 10+ 使用 MediaStore Downloads（MediaStore 自身会为同名文件自动改名）
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/WenBox")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val resolver = context.contentResolver
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri == null) {
-                    null
-                } else {
-                    try {
-                        var writtenBytes = 0L
-                        checkNotNull(resolver.openOutputStream(uri)) { "无法写入下载目录" }.use { out ->
-                            writtenBytes = inputStream.copyTo(out)
-                        }
-                        values.clear()
-                        values.put(MediaStore.Downloads.IS_PENDING, 0)
-                        check(resolver.update(uri, values, null, null) > 0) { "无法完成文件保存" }
+    private fun resolveMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isBlank() || ext == fileName.lowercase()) return "application/octet-stream"
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: when (ext) {
+                "apk" -> "application/vnd.android.package-archive"
+                "json" -> "application/json"
+                "log", "md", "yml", "yaml", "ini", "cfg", "csv", "txt" -> "text/plain"
+                else -> "application/octet-stream"
+            }
+    }
 
-                        val sharedFile = SharedFile(
-                            id = id,
-                            name = fileName,
-                            size = writtenBytes,
-                            mimeType = resolver.getType(uri) ?: "application/octet-stream",
-                            uri = uri
-                        )
-                        receivedFiles.add(0, sharedFile)
-                        onFilesChangedListener?.invoke()
+    private fun saveToDirectory(dir: File, fileName: String, inputStream: InputStream, mimeType: String): SharedFile {
+        val id = UUID.randomUUID().toString()
+        val targetFile = reserveFile(dir, fileName)
+        var writtenBytes = 0L
+        try {
+            FileOutputStream(targetFile).use { out ->
+                writtenBytes = inputStream.copyTo(out, bufferSize = 65536)
+            }
+        } catch (e: Exception) {
+            runCatching { targetFile.delete() }
+            throw e
+        }
+        val sharedFile = SharedFile(
+            id = id,
+            name = targetFile.name,
+            size = writtenBytes,
+            mimeType = mimeType,
+            uri = Uri.fromFile(targetFile)
+        )
+        receivedFiles.add(0, sharedFile)
+        onFilesChangedListener?.invoke()
         SseHub.publish("files")
-                        sharedFile
-                    } catch (e: Exception) {
-                        // 写入失败时必须删掉 IS_PENDING 的残留条目，否则会留下不可见的半截文件
-                        runCatching { resolver.delete(uri, null, null) }
-                        throw e
-                    }
-                }
-            } else {
-                // Android 9 及以下使用公开外部存储（需要 WRITE_EXTERNAL_STORAGE 权限）
-                val canWritePublic = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-                val root = if (canWritePublic) Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    else context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-                val targetFile = reserveFile(File(root, "WenBox"), fileName)
-                var writtenBytes = 0L
+        return sharedFile
+    }
+
+    /**
+     * 流式保存接收/下载的文件；优先写入系统「下载/WenBox」，异常时自动回退应用外部下载目录并保留真实错误信息。
+     */
+    fun saveIncomingFileOrThrow(context: Context, originalName: String, inputStream: InputStream): SharedFile {
+        val fileName = SafeFileName.sanitize(originalName)
+        val mimeType = resolveMimeType(fileName)
+        val id = UUID.randomUUID().toString()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/WenBox")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = runCatching { resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) }.getOrNull()
+            if (uri != null) {
                 try {
-                    FileOutputStream(targetFile).use { out ->
-                        writtenBytes = inputStream.copyTo(out)
+                    var writtenBytes = 0L
+                    checkNotNull(resolver.openOutputStream(uri)) { "无法写入系统下载目录" }.use { out ->
+                        writtenBytes = inputStream.copyTo(out, bufferSize = 65536)
                     }
+                    val finishValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    // 部分定制 ROM 在文件已落盘后可能返回 0，不再误删已完成写入的文件
+                    runCatching { resolver.update(uri, finishValues, null, null) }
+
+                    var actualName = fileName
+                    runCatching {
+                        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                c.getString(0)?.takeIf { it.isNotBlank() }?.let { actualName = it }
+                            }
+                        }
+                    }
+
+                    val sharedFile = SharedFile(
+                        id = id,
+                        name = actualName,
+                        size = writtenBytes,
+                        mimeType = resolver.getType(uri) ?: mimeType,
+                        uri = uri
+                    )
+                    receivedFiles.add(0, sharedFile)
+                    onFilesChangedListener?.invoke()
+                    SseHub.publish("files")
+                    return sharedFile
+                } catch (e: CancellationException) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw e
                 } catch (e: Exception) {
-                    runCatching { targetFile.delete() }
+                    runCatching { resolver.delete(uri, null, null) }
                     throw e
                 }
-                val fileUri = Uri.fromFile(targetFile)
-                val sharedFile = SharedFile(
-                    id = id,
-                    name = targetFile.name,
-                    size = writtenBytes,
-                    mimeType = "application/octet-stream",
-                    uri = fileUri
-                )
-                receivedFiles.add(0, sharedFile)
-                onFilesChangedListener?.invoke()
-        SseHub.publish("files")
-                sharedFile
             }
+            // MediaStore 在部分机型或存储异常时可能返回 null，自动回退应用外部下载目录避免直接失败
+            val fallbackRoot = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+            return saveToDirectory(File(fallbackRoot, "WenBox"), fileName, inputStream, mimeType)
+        }
+
+        val canWritePublic = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        val root = if (canWritePublic && Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        } else {
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+        }
+        return saveToDirectory(File(root, "WenBox"), fileName, inputStream, mimeType)
+    }
+
+    fun saveIncomingFile(context: Context, originalName: String, inputStream: InputStream): SharedFile? {
+        return try {
+            saveIncomingFileOrThrow(context, originalName, inputStream)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

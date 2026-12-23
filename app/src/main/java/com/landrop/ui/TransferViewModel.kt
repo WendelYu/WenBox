@@ -36,12 +36,43 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class RoomMode {
     CLIENT,  // 默认客户端发现大厅
     HOST,    // 房主服务中
     JOINED   // 已加入他人房间
 }
+
+data class RemoteRoomFile(
+    val id: String,
+    val name: String,
+    val size: Long,
+    val mimeType: String = "application/octet-stream",
+    val onDemand: Boolean = false,
+    val ownerName: String = "",
+    val online: Boolean = true
+)
+
+enum class DownloadStatus {
+    RUNNING,
+    COMPLETE,
+    FAILED
+}
+
+data class DownloadTaskState(
+    val key: String,
+    val fileName: String,
+    val resource: String,
+    val loadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val status: DownloadStatus = DownloadStatus.RUNNING,
+    val savedUri: Uri? = null,
+    val savedName: String = "",
+    val savedMimeType: String = "application/octet-stream",
+    val savedLocation: String = "",
+    val errorMessage: String = ""
+)
 
 /**
  * 传输页的全部可变状态。全部放在 ViewModel 里，View 重建后依然存活：
@@ -53,6 +84,9 @@ data class TransferUiState(
     val room: RoomConfig? = null,
     val joinedRoom: DiscoveredRoom? = null,
     val joinedMessages: List<ChatMessage> = emptyList(),
+    val joinedMembers: List<Pair<String, String>> = emptyList(),
+    val remoteFiles: List<RemoteRoomFile> = emptyList(),
+    val downloads: List<DownloadTaskState> = emptyList(),
     val onlineCount: Int = 1,
     val myMemberId: String = "",
     val serviceRunning: Boolean = false,
@@ -76,6 +110,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     fun clearHostScreen() = hostMessageScreen.clear(_state.value.room?.roomId.orEmpty(), MessageManager.getMessages())
 
     private var pollJob: Job? = null
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
     private val profileStore = RoomProfileStore(application)
 
     init {
@@ -94,35 +129,184 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun downloadAttachment(resource: String, fileName: String) {
+    private fun upsertDownload(task: DownloadTaskState) {
+        val current = _state.value.downloads.toMutableList()
+        val idx = current.indexOfFirst { it.key == task.key }
+        if (idx >= 0) {
+            current[idx] = task
+        } else {
+            current.add(0, task)
+        }
+        _state.value = _state.value.copy(downloads = current.take(12))
+    }
+
+    fun cancelDownload(key: String) {
+        downloadJobs.remove(key)?.cancel()
+        val remaining = _state.value.downloads.filterNot { it.key == key && it.status == DownloadStatus.RUNNING }
+        _state.value = _state.value.copy(downloads = remaining)
+        toast("已取消下载")
+    }
+
+    fun dismissDownload(key: String) {
+        val item = _state.value.downloads.firstOrNull { it.key == key }
+        if (item?.status == DownloadStatus.RUNNING) {
+            cancelDownload(key)
+            return
+        }
+        _state.value = _state.value.copy(downloads = _state.value.downloads.filterNot { it.key == key })
+    }
+
+    fun retryDownload(key: String, hostPortOverride: Int? = null) {
+        val item = _state.value.downloads.firstOrNull { it.key == key } ?: return
+        downloadAttachment(item.resource, item.fileName, item.totalBytes, hostPortOverride)
+    }
+
+    fun findDownloadByResource(resource: String): DownloadTaskState? {
+        val norm = resource.substringBefore('?')
+        return _state.value.downloads.firstOrNull {
+            it.key == norm || it.resource.substringBefore('?') == norm || it.key.endsWith(norm) || norm.endsWith(it.key)
+        }
+    }
+
+    fun downloadAttachment(
+        resource: String,
+        fileName: String,
+        expectedSize: Long = 0L,
+        hostPortOverride: Int? = null
+    ) {
         val snapshot = _state.value
         val origin = when (snapshot.mode) {
-            RoomMode.HOST -> "http://127.0.0.1:${snapshot.room?.hostPort ?: 9527}"
+            RoomMode.HOST -> "http://127.0.0.1:${hostPortOverride ?: snapshot.room?.hostPort ?: 9527}"
             RoomMode.JOINED -> snapshot.joinedRoom?.let { "http://${it.ip}:${it.port}" } ?: return
             RoomMode.CLIENT -> return
         }
         val token = if (snapshot.mode == RoomMode.HOST) RoomManager.currentHostToken else snapshot.joinedToken
         val contentKey = if (snapshot.mode == RoomMode.HOST) RoomManager.currentRoom?.contentKey else snapshot.joinedContentKey
         val roomId = if (snapshot.mode == RoomMode.HOST) snapshot.room?.roomId.orEmpty() else snapshot.joinedRoom?.roomId.orEmpty()
-        viewModelScope.launch(Dispatchers.IO) {
+        val taskKey = resource.substringBefore('?')
+
+        downloadJobs.remove(taskKey)?.cancel()
+        upsertDownload(
+            DownloadTaskState(
+                key = taskKey,
+                fileName = fileName,
+                resource = resource,
+                loadedBytes = 0L,
+                totalBytes = expectedSize,
+                status = DownloadStatus.RUNNING
+            )
+        )
+
+        val job = viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             try {
                 val coroutine = currentCoroutineContext()
                 toast(app.getString(R.string.attachment_downloading, fileName))
-                val saved = RoomDownloadClient.download(origin, resource, token.orEmpty(), contentKey, roomId) { input ->
+                val saved = RoomDownloadClient.downloadWithProgress(
+                    origin = origin,
+                    resource = resource,
+                    token = token.orEmpty(),
+                    contentKey = contentKey,
+                    roomId = roomId,
+                    onProgress = { loaded, total ->
+                        val existing = _state.value.downloads.firstOrNull { it.key == taskKey }
+                        if (existing != null && existing.status == DownloadStatus.RUNNING) {
+                            upsertDownload(
+                                existing.copy(
+                                    loadedBytes = loaded,
+                                    totalBytes = if (total > 0L) total else existing.totalBytes
+                                )
+                            )
+                        }
+                    }
+                ) { input ->
                     val stream = object : FilterInputStream(input) {
                         override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
                             coroutine.ensureActive()
                             return super.read(bytes, offset, length)
                         }
                     }
-                    checkNotNull(FileManager.saveIncomingFile(app, fileName, stream)) { "无法保存文件" }
+                    FileManager.saveIncomingFileOrThrow(app, fileName, stream)
                 }
                 coroutine.ensureActive()
                 val location = if (saved.uri.scheme == "file") saved.uri.path.orEmpty() else "Downloads/WenBox/${saved.name}"
+                upsertDownload(
+                    DownloadTaskState(
+                        key = taskKey,
+                        fileName = saved.name,
+                        resource = resource,
+                        loadedBytes = saved.size,
+                        totalBytes = saved.size,
+                        status = DownloadStatus.COMPLETE,
+                        savedUri = saved.uri,
+                        savedName = saved.name,
+                        savedMimeType = saved.mimeType,
+                        savedLocation = location
+                    )
+                )
                 toast(app.getString(R.string.attachment_saved, location))
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) { toast(app.getString(R.string.attachment_failed)) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val detail = e.message?.trim()?.takeIf { it.isNotBlank() }
+                    ?: app.getString(R.string.attachment_failed)
+                upsertDownload(
+                    DownloadTaskState(
+                        key = taskKey,
+                        fileName = fileName,
+                        resource = resource,
+                        totalBytes = expectedSize,
+                        status = DownloadStatus.FAILED,
+                        errorMessage = detail
+                    )
+                )
+                toast("下载失败：$detail")
+            } finally {
+                downloadJobs.remove(taskKey)
+            }
+        }
+        downloadJobs[taskKey] = job
+    }
+
+    fun refreshRemoteFiles() {
+        val snapshot = _state.value
+        if (snapshot.mode != RoomMode.JOINED) return
+        val room = snapshot.joinedRoom ?: return
+        viewModelScope.launch {
+            fetchRemoteFilesOnce(room, snapshot.joinedToken, snapshot.joinedContentKey)
+        }
+    }
+
+    private suspend fun fetchRemoteFilesOnce(room: DiscoveredRoom, token: String, contentKey: String) {
+        runCatching {
+            val headers = buildMap {
+                if (token.isNotBlank()) put("X-Room-Token", token)
+                if (contentKey.isNotBlank()) put("X-WenBox-Encryption", "v1")
+            }
+            val (fCode, fRes) = HttpHelper.getJson("http://${room.ip}:${room.port}/api/files", headers)
+            if (fCode == 200) {
+                val arr = JSONObject(fRes).optJSONArray("files")
+                val list = if (arr != null) {
+                    (0 until arr.length()).mapNotNull { idx ->
+                        val item = arr.optJSONObject(idx) ?: return@mapNotNull null
+                        val id = item.optString("id", "")
+                        val name = item.optString("name", "")
+                        if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                        RemoteRoomFile(
+                            id = id,
+                            name = name,
+                            size = item.optLong("size", 0L),
+                            mimeType = item.optString("mimeType", "application/octet-stream"),
+                            onDemand = item.optBoolean("onDemand", false),
+                            ownerName = item.optString("ownerName", ""),
+                            online = item.optBoolean("online", true)
+                        )
+                    }
+                } else emptyList()
+                if (_state.value.mode == RoomMode.JOINED && _state.value.joinedRoom?.ip == room.ip) {
+                    _state.value = _state.value.copy(remoteFiles = list)
+                }
+            }
         }
     }
 
@@ -183,6 +367,8 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
             room = cfg,
             joinedRoom = null,
             joinedMessages = emptyList(),
+            joinedMembers = emptyList(),
+            remoteFiles = emptyList(),
             onlineCount = RoomManager.getMembers().size,
             myMemberId = RoomManager.getHostMemberId(),
             joinedToken = ""
@@ -210,6 +396,8 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
             room = null,
             joinedRoom = null,
             joinedMessages = emptyList(),
+            joinedMembers = emptyList(),
+            remoteFiles = emptyList(),
             myMemberId = "",
             joinedToken = "",
             joinedContentKey = ""
@@ -318,6 +506,8 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
             mode = RoomMode.CLIENT,
             joinedRoom = null,
             joinedMessages = emptyList(),
+            joinedMembers = emptyList(),
+            remoteFiles = emptyList(),
             myMemberId = "",
             joinedToken = "",
             joinedContentKey = ""
@@ -347,6 +537,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
             while (isActive && _state.value.mode == RoomMode.JOINED) {
                 var cycleSuccess = false
                 try {
+                    val activeRoom = _state.value.joinedRoom ?: room
                     val token = _state.value.joinedToken
                     val contentKey = _state.value.joinedContentKey
                     val headers = buildMap {
@@ -358,10 +549,10 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                     val hbBody = JSONObject().apply {
                         put("name", nickname())
                         put("platform", "Mobile")
-                        put("roomId", room.roomId)
+                        put("roomId", activeRoom.roomId)
                         if (!token.isNullOrBlank()) put("token", token)
                     }
-                    val (hbCode, hbRes) = HttpHelper.postJson("http://${room.ip}:${room.port}/api/room/heartbeat", hbBody, headers)
+                    val (hbCode, hbRes) = HttpHelper.postJson("http://${activeRoom.ip}:${activeRoom.port}/api/room/heartbeat", hbBody, headers)
                     if (hbCode == 200) {
                         cycleSuccess = true
                         val hbJson = JSONObject(hbRes)
@@ -377,7 +568,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                             val newRoomName = roomObj.optString("roomName", "")
                             if (newRoomId.isNotBlank() && newRoomId != _state.value.joinedRoom?.roomId) {
                                 _state.value = _state.value.copy(
-                                    joinedRoom = room.copy(roomId = newRoomId, roomName = newRoomName.ifBlank { room.roomName })
+                                    joinedRoom = activeRoom.copy(roomId = newRoomId, roomName = newRoomName.ifBlank { activeRoom.roomName })
                                 )
                             }
                         }
@@ -390,18 +581,32 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                         return@launch
                     }
 
+                    val currentRoom = _state.value.joinedRoom ?: activeRoom
+
                     // 2. 成员列表
-                    val (mCode, mRes) = HttpHelper.getJson("http://${room.ip}:${room.port}/api/room/members", headers)
+                    val (mCode, mRes) = HttpHelper.getJson("http://${currentRoom.ip}:${currentRoom.port}/api/room/members", headers)
                     if (mCode == 200) {
                         cycleSuccess = true
                         val mJson = JSONObject(mRes)
-                        val count = mJson.optInt("count", mJson.optJSONArray("members")?.length() ?: 1)
-                        _state.value = _state.value.copy(onlineCount = count)
+                        val arr = mJson.optJSONArray("members")
+                        val members = if (arr != null) {
+                            (0 until arr.length()).mapNotNull { idx ->
+                                val item = arr.optJSONObject(idx) ?: return@mapNotNull null
+                                val name = item.optString("name", "成员").ifBlank { "成员" }
+                                val ip = item.optString("ip", "")
+                                name to ip
+                            }
+                        } else emptyList()
+                        val count = mJson.optInt("count", members.size.coerceAtLeast(1))
+                        _state.value = _state.value.copy(onlineCount = count, joinedMembers = members)
                     }
+
+                    // 2.5 同步房间共享文件列表，让安卓端「文件」页可直接看到并下载远端文件
+                    fetchRemoteFilesOnce(currentRoom, token, contentKey)
 
                     // 3. 增量拉取消息。解析放到 Default 线程，避免首轮大图 base64 卡主线程 (P2)
                     val msgUrl = buildString {
-                        append("http://${room.ip}:${room.port}/api/messages")
+                        append("http://${currentRoom.ip}:${currentRoom.port}/api/messages")
                         val params = mutableListOf<String>()
                         if (lastMsgTs > 0) params.add("since=${lastMsgTs - 1}")
                         if (contentKey.isNotBlank()) params.add("enc=1")
@@ -417,7 +622,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                                 val rawContent = item.optString("content", "")
                                 val content = if (contentKey.isNotBlank()) {
                                     runCatching {
-                                        ContentCrypto.decryptText(contentKey, ContentCrypto.messageAad(room.roomId), rawContent)
+                                        ContentCrypto.decryptText(contentKey, ContentCrypto.messageAad(currentRoom.roomId), rawContent)
                                     }.getOrDefault("🔒 无法解密此消息")
                                 } else rawContent
                                 ChatMessage(
