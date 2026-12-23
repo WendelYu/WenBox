@@ -25,3 +25,9 @@ node_modules/
 !/src-tauri/resources/kvm/README.md
 
 /src-tauri/kvm-service/target
+
+# Android 开发者签名密钥（禁止提交到仓库）
+keystore.properties
+*.jks
+*.keystore
+*.p12

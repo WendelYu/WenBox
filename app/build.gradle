@@ -17,10 +17,36 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        release {
+            def propsFile = rootProject.file('keystore.properties')
+            def props = new Properties()
+            if (propsFile.exists()) {
+                propsFile.withInputStream { props.load(it) }
+            }
+            def storePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: props.getProperty('storeFile')
+            def storePwd = System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: props.getProperty('storePassword')
+            def alias = System.getenv('ANDROID_KEY_ALIAS') ?: props.getProperty('keyAlias')
+            def keyPwd = System.getenv('ANDROID_KEY_PASSWORD') ?: props.getProperty('keyPassword')
+
+            if (storePath && storePwd && alias && keyPwd) {
+                storeFile rootProject.file(storePath)
+                storePassword storePwd
+                keyAlias alias
+                keyPassword keyPwd
+                enableV1Signing true
+                enableV2Signing true
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
         }
     }
     compileOptions {
