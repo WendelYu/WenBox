@@ -347,10 +347,12 @@ summary:focus-visible,
     padding: 14px;
     border: 1px solid var(--border);
     border-radius: var(--radius-card);
-    background: var(--surface-1);
+    background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+    backdrop-filter: blur(12px);
     box-shadow: var(--shadow-pop);
     color: var(--text-2);
     font-size: var(--fs-2xs);
+    transform-origin: top right;
 }
 .connection-popover .row { align-items: center; }
 .direct-diagnostics {
@@ -545,10 +547,12 @@ summary:focus-visible,
         background var(--dur-1) var(--ease-out),
         border-color var(--dur-1) var(--ease-out),
         color var(--dur-1) var(--ease-out),
-        box-shadow var(--dur-1) var(--ease-out);
+        box-shadow var(--dur-1) var(--ease-out),
+        transform var(--dur-1) var(--ease-out);
 }
 .btn .icon { width: 14px; height: 14px; }
 .btn:hover { background: var(--surface-3); }
+.btn:active:not(:disabled) { transform: scale(.97); }
 .btn:disabled, .btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 
 .btn--primary {
@@ -558,7 +562,6 @@ summary:focus-visible,
     box-shadow: var(--shadow-button);
 }
 .btn--primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
-.btn--primary:active:not(:disabled) { transform: translateY(.5px); }
 
 .btn--secondary {
     background: var(--surface-1);
@@ -988,9 +991,10 @@ select {
     font-size: var(--fs-3xs);
     font-weight: var(--fw-medium);
     cursor: pointer;
-    transition: background var(--dur-1) var(--ease-out), color var(--dur-1);
+    transition: background var(--dur-1) var(--ease-out), color var(--dur-1), transform var(--dur-1) var(--ease-out);
 }
 .chat-filter-pill:hover { color: var(--text-1); }
+.chat-filter-pill:active { transform: scale(.96); }
 .chat-filter-pill.active {
     background: var(--seg-active);
     color: var(--text-1);
@@ -1091,7 +1095,10 @@ select {
     transition: transform var(--dur-1) var(--ease-out), border-color var(--dur-1), background var(--dur-1);
 }
 .chat-scroll-bottom[hidden] { display: none; }
-.chat-scroll-bottom:hover { border-color: var(--primary); background: var(--surface-2); transform: translateY(-1px); }
+.chat-scroll-bottom:active { transform: scale(.96); }
+@media (hover: hover) and (pointer: fine) {
+    .chat-scroll-bottom:hover { border-color: var(--primary); background: var(--surface-2); transform: translateY(-1px); }
+}
 .chat-scroll-bottom .icon { width: 13px; height: 13px; color: var(--primary-fg); }
 
 /* ---- Messages ---- */
@@ -1249,10 +1256,11 @@ select {
     font-size: var(--fs-3xs);
     font-weight: var(--fw-medium);
     cursor: pointer;
-    transition: border-color var(--dur-1), background var(--dur-1), color var(--dur-1);
+    transition: border-color var(--dur-1), background var(--dur-1), color var(--dur-1), transform var(--dur-1) var(--ease-out);
 }
 .chat-long-btn .icon { width: 12px; height: 12px; }
 .chat-long-btn:hover { border-color: var(--primary); color: var(--primary-fg); background: var(--primary-soft); }
+.chat-long-btn:active { transform: scale(.96); }
 .chat-long-btn.chat-copy-full-btn {
     border-color: var(--primary-soft-2);
     background: var(--primary-soft);
@@ -1371,23 +1379,26 @@ select {
 .chat-file-download-btn {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     flex: 0 0 auto;
-    height: 25px;
-    padding: 0 8px;
+    height: 26px;
+    padding: 0 9px;
     border: 1px solid var(--border);
     border-radius: 7px;
     background: var(--surface-1);
     color: var(--text-2);
     font-size: var(--fs-3xs);
+    font-weight: var(--fw-medium);
     text-decoration: none;
-    transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1), color var(--dur-1);
+    transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1), color var(--dur-1), transform var(--dur-1) var(--ease-out);
 }
+.chat-file-download-btn .icon { width: 12px; height: 12px; flex-shrink: 0; }
 .chat-file-download-btn:hover {
     border-color: var(--primary);
     background: var(--primary-soft);
     color: var(--primary-fg);
 }
+.chat-file-download-btn:active { transform: scale(.96); }
 
 .chat-item_content:has(.chat-img-thumb-wrapper) {
     padding: 0;
@@ -1432,7 +1443,7 @@ select {
     white-space: nowrap;
     opacity: .72;
     cursor: pointer;
-    transition: opacity var(--dur-1) var(--ease-out), color var(--dur-1), border-color var(--dur-1), background var(--dur-1);
+    transition: opacity var(--dur-1) var(--ease-out), color var(--dur-1), border-color var(--dur-1), background var(--dur-1), transform var(--dur-1) var(--ease-out);
 }
 .copy-btn .icon { width: 12px; height: 12px; flex-shrink: 0; }
 .chat-item:hover .copy-btn,
@@ -1443,6 +1454,7 @@ select {
     border-color: var(--primary);
     background: var(--primary-soft);
 }
+.copy-btn:active { transform: scale(.95); }
 .copy-btn.copied {
     color: var(--success-fg);
     border-color: var(--success-fg);
@@ -1584,9 +1596,11 @@ select {
     font-family: inherit;
     font-size: var(--fs-3xs);
     cursor: pointer;
+    transition: background var(--dur-1) var(--ease-out), color var(--dur-1), transform var(--dur-1) var(--ease-out);
 }
 .chat-tool-btn .icon, .chat-tool-btn svg { width: 13px; height: 13px; }
 .chat-tool-btn:hover { background: var(--surface-2); color: var(--text-1); }
+.chat-tool-btn:active { transform: scale(.96); }
 [id="webBtnClearChat"] { height: 24px; min-height: 24px; padding: 0 6px; font-size: var(--fs-3xs); color: var(--text-3); }
 
 .chat-draft-counter {
@@ -3047,8 +3061,10 @@ dialog.members-drawer .modal-footer { margin-top: auto; }
     padding: 0;
     border: 1px solid var(--border);
     border-radius: var(--radius-card);
-    background: var(--surface-1);
+    background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+    backdrop-filter: blur(12px);
     box-shadow: var(--shadow-pop);
+    transform-origin: top right;
 }
 .download-activity > .row {
     position: sticky;
@@ -3169,11 +3185,11 @@ dialog.members-drawer .modal-footer { margin-top: auto; }
     font-weight: var(--fw-medium);
     line-height: 1.5;
     opacity: 0;
-    transform: translate(-50%, 8px);
+    transform: translate(-50%, 8px) scale(.97);
     pointer-events: none;
     transition: opacity var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out);
 }
-.toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: none; }
+.toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); pointer-events: none; }
 .toast.show.toast--actionable { pointer-events: auto; }
 .toast-message { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
 
@@ -3185,8 +3201,10 @@ dialog.members-drawer .modal-footer { margin-top: auto; }
     padding: 4px;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background: var(--surface-1);
+    background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+    backdrop-filter: blur(12px);
     box-shadow: var(--shadow-pop);
+    transform-origin: top left;
 }
 .wenbox-context-menu[hidden] { display: none; }
 .wenbox-context-menu button {
@@ -3201,8 +3219,10 @@ dialog.members-drawer .modal-footer { margin-top: auto; }
     font-size: var(--fs-2xs);
     text-align: left;
     cursor: pointer;
+    transition: background var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
 }
 .wenbox-context-menu button:hover, .wenbox-context-menu button:focus-visible { background: var(--surface-2); outline: none; }
+.wenbox-context-menu button:active:not(:disabled) { transform: scale(.98); }
 .wenbox-context-menu button:disabled { opacity: .4; cursor: default; }
 
 /* Drag & drop veil */
@@ -3702,7 +3722,8 @@ dialog.modal .modal-card.lightbox-card {
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
         animation: none !important;
-        transition: none !important;
         scroll-behavior: auto !important;
+        transition-property: color, background-color, border-color, opacity !important;
+        transition-duration: 90ms !important;
     }
 }

@@ -101,10 +101,38 @@
 
     // Primary navigation and independent tool/file segments share delegated controls.
     let currentActiveTab = 'view-rooms';
-    function animateArrival(element, drawer = false) {
+    const EASE_OUT_FLUID = 'cubic-bezier(.23, 1, .32, 1)';
+    const EASE_DRAWER_FLUID = 'cubic-bezier(.32, .72, 0, 1)';
+    function animateArrival(element, mode = 'view') {
         if (!element?.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
         element.getAnimations().forEach(animation => animation.cancel());
-        element.animate([{ transform: drawer ? 'translateX(28px)' : 'translateY(10px) scale(.985)' }, { transform: 'none' }], { duration: 280, easing: 'cubic-bezier(.16, 1, .3, 1)' });
+        if (mode === true || mode === 'drawer') {
+            element.animate(
+                [{ opacity: .94, transform: 'translateX(26px)' }, { opacity: 1, transform: 'none' }],
+                { duration: 240, easing: EASE_DRAWER_FLUID }
+            );
+        } else if (mode === 'modal') {
+            element.animate(
+                [{ opacity: 0, transform: 'translateY(6px) scale(.96)' }, { opacity: 1, transform: 'none' }],
+                { duration: 200, easing: EASE_OUT_FLUID }
+            );
+        } else if (mode === 'popover') {
+            element.animate(
+                [{ opacity: 0, transform: 'translateY(-4px) scale(.96)' }, { opacity: 1, transform: 'none' }],
+                { duration: 160, easing: EASE_OUT_FLUID }
+            );
+        } else if (mode === 'segment') {
+            // 高频工具/面板切换极度克制，仅作极轻透明过渡，不产生拖拽迟滞感
+            element.animate(
+                [{ opacity: .92 }, { opacity: 1 }],
+                { duration: 110, easing: EASE_OUT_FLUID }
+            );
+        } else {
+            element.animate(
+                [{ opacity: .92, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+                { duration: 150, easing: EASE_OUT_FLUID }
+            );
+        }
     }
     function selectView(id) {
         if (id === currentActiveTab && !document.getElementById(id)?.hidden) return;
@@ -130,7 +158,7 @@
             const selected = button.dataset.view === id;
             button.classList.toggle('active', selected); button.setAttribute('aria-pressed', String(selected));
         });
-        animateArrival(document.getElementById(id));
+        animateArrival(document.getElementById(id), 'view');
         document.dispatchEvent(new CustomEvent('wenbox:viewchange', { detail: id }));
         scheduler.runNow();
     }
@@ -140,14 +168,24 @@
             const selected = other === button;
             other.classList.toggle('active', selected); other.setAttribute('aria-pressed', String(selected));
             const pane = document.getElementById(other.dataset[attribute]);
-            if (pane) { pane.hidden = !selected; if (selected) animateArrival(pane); }
+            if (pane) { pane.hidden = !selected; if (selected) animateArrival(pane, 'segment'); }
         });
     }
     function toggleFiles(open) {
         document.body.classList.toggle('files-open', open);
         document.getElementById('btnToggleFiles')?.setAttribute('aria-expanded', String(open));
-        if (open) document.getElementById('btnCloseFiles')?.focus();
+        if (open) {
+            const panel = document.getElementById('filePanel');
+            if (panel && window.innerWidth <= 1023) animateArrival(panel, 'drawer');
+            document.getElementById('btnCloseFiles')?.focus();
+        }
     }
+    document.getElementById('connectionDetails')?.addEventListener('toggle', event => {
+        if (event.currentTarget.open) {
+            const popover = event.currentTarget.querySelector('.connection-popover');
+            if (popover) animateArrival(popover, 'popover');
+        }
+    });
     // Safari does not focus buttons on mouse click; capture the actual opener.
     let recentModalTrigger = null;
     document.addEventListener('click', event => {
@@ -168,18 +206,19 @@
         details?.removeAttribute('open');
         modalFocus.set(modal, trigger);
         modal.showModal();
-        animateArrival(modal, modal.classList.contains("members-drawer"));
+        animateArrival(modal, modal.classList.contains('members-drawer') ? 'drawer' : 'modal');
         (modal.querySelector('input:not([type="checkbox"]), textarea') || modal.querySelector('button'))?.focus();
     }
     function closeModal(modal) {
         if (typeof modal === 'string') modal = document.getElementById(modal);
         if (!modal?.open || modalClosing.has(modal)) return;
         if (!modal.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) { modal.close(); return; }
+        const isDrawer = modal.classList.contains('members-drawer');
         const style = getComputedStyle(modal);
         const animation = modal.animate([
             { opacity: style.opacity, transform: style.transform },
-            { opacity: 0, transform: 'translateY(6px) scale(.99)' }
-        ], { duration: 130, easing: 'cubic-bezier(.4, 0, 1, 1)', fill: 'forwards' });
+            { opacity: 0, transform: isDrawer ? 'translateX(22px)' : 'translateY(4px) scale(.97)' }
+        ], { duration: 150, easing: EASE_OUT_FLUID, fill: 'forwards' });
         modalClosing.set(modal, animation);
         animation.finished.then(() => {
             if (modalClosing.get(modal) !== animation) return;
@@ -3096,7 +3135,13 @@
         const panel = document.getElementById('downloadActivity');
         if (!panel.hidden && !panel.contains(event.target) && !event.target.closest('#btnDownloadHistory')) panel.hidden = true;
     });
-    document.getElementById('btnDownloadHistory')?.addEventListener('click', () => { document.getElementById('downloadActivity').hidden = false; });
+    document.getElementById('btnDownloadHistory')?.addEventListener('click', () => {
+        const panel = document.getElementById('downloadActivity');
+        if (!panel) return;
+        const wasHidden = panel.hidden;
+        panel.hidden = false;
+        if (wasHidden) animateArrival(panel, 'popover');
+    });
     document.getElementById('closeDownloadActivity')?.addEventListener('click', () => { document.getElementById('downloadActivity').hidden = true; });
 
     let latestLocalSharedFiles = [];
@@ -4402,7 +4447,7 @@
             downloadLink.download = fileName;
             downloadLink.rel = 'noopener noreferrer';
             downloadLink.referrerPolicy = 'no-referrer';
-            downloadLink.innerHTML = '⬇ 下载';
+            downloadLink.innerHTML = '<svg class="icon icon--sm" aria-hidden="true"><use href="#i-download"></use></svg><span>下载</span>';
             downloadLink.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -4828,8 +4873,14 @@
         }
         (target.closest('dialog[open]') || document.body).appendChild(contextMenu);
         contextMenu.hidden = false;
-        contextMenu.style.left = Math.max(8, Math.min(event.clientX, innerWidth - 190)) + 'px';
-        contextMenu.style.top = Math.max(8, Math.min(event.clientY, innerHeight - contextMenu.offsetHeight - 8)) + 'px';
+        const menuW = contextMenu.offsetWidth || 186;
+        const menuH = contextMenu.offsetHeight || 120;
+        const flipX = event.clientX + menuW + 8 > innerWidth;
+        const flipY = event.clientY + menuH + 8 > innerHeight;
+        contextMenu.style.transformOrigin = `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`;
+        contextMenu.style.left = Math.max(8, Math.min(event.clientX, innerWidth - menuW - 8)) + 'px';
+        contextMenu.style.top = Math.max(8, Math.min(event.clientY, innerHeight - menuH - 8)) + 'px';
+        animateArrival(contextMenu, 'popover');
         contextMenu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
     });
     document.addEventListener('pointerdown', event => { if (!contextMenu.contains(event.target)) closeContextMenu(); }, true);

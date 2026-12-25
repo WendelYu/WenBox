@@ -79,9 +79,11 @@
   --scrollbar-thumb: rgba(255, 255, 255, .14);
   --scrollbar-thumb-hover: rgba(255, 255, 255, .24);
 
-  /* Motion */
-  --ease-out: cubic-bezier(.16, 1, .3, 1);
-  --dur-1: 140ms; --dur-2: 220ms; --dur-3: 300ms;
+  /* Motion (Emil Kowalski × Apple Fluid curves) */
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+  --ease-in-out: cubic-bezier(.77, 0, .175, 1);
+  --ease-drawer: cubic-bezier(.32, .72, 0, 1);
+  --dur-1: 140ms; --dur-2: 200ms; --dur-3: 260ms;
 
   /* Layout */
   --control-h: 34px; --touch-min: 34px; --content-max: 1180px;
